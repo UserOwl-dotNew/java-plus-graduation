@@ -89,7 +89,7 @@ public class ParticipationRequestServiceImpl implements ParticipationRequestServ
 
         User requester = new User();
         requester.setId(userId);
-        request.setRequestId(requester.getId());
+        request.setRequesterId(requester.getId());
 
         if (!event.getRequestModeration() || event.getParticipantLimit() == 0) {
             request.setStatus(RequestStatus.CONFIRMED);
@@ -107,7 +107,7 @@ public class ParticipationRequestServiceImpl implements ParticipationRequestServ
     public ParticipationRequestDto cancelRequest(Long userId, Long requestId) {
         ParticipationRequest request = requestRepository.findById(requestId)
                 .orElseThrow(() -> new NotFoundException("Запрос не найден"));
-        if (!request.getRequestId().equals(userId)) {
+        if (!request.getRequesterId().equals(userId)) {
             throw new ConflictException("Нельзя отменить чужой запрос");
         }
         request.setStatus(RequestStatus.CANCELED);
@@ -187,7 +187,7 @@ public class ParticipationRequestServiceImpl implements ParticipationRequestServ
         return new ParticipationRequestDto(
                 request.getId(),
                 request.getEventId(),
-                request.getRequestId(),
+                request.getRequesterId(),
                 request.getStatus(),
                 request.getCreated()
         );

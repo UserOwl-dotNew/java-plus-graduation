@@ -42,7 +42,7 @@ public class ParticipationRequest {
      */
     @Column(name = "requester_id", nullable = false)
     @OnDelete(action = OnDeleteAction.CASCADE)
-    private Long requestId;
+    private Long requesterId;
 
     /**
      * Текущий статус запроса.
