@@ -97,15 +97,19 @@ public class EventServiceImpl implements EventService {
         }
 
         List<Event> events = page.getContent();
+        Optional<Map<Long, Long>> countsResult = loadConfirmedCounts(events);
+        Map<Long, Long> confirmedCounts = countsResult.orElseGet(Map::of);
+
         if (findWithConfirmedRequests) {
             events = events.stream()
-                    .filter(event -> getConfirmedRequestsCount(event) > 0)
-                    .collect(Collectors.toList());
+                    .filter(event -> confirmedCounts.getOrDefault(event.getId(), 0L) > 0)
+                    .toList();
         }
 
         return events.stream()
-                .map(this::enrichWithViewsAndRequests)
-                .collect(Collectors.toList());
+                .map(event -> enrichWithViewsAndRequests(
+                        event, confirmedCounts.getOrDefault(event.getId(), 0L)))
+                .toList();
     }
 
     @Override
@@ -365,9 +369,7 @@ public class EventServiceImpl implements EventService {
     public EventFullDto getEventFullDto(Long eventId) {
         Event event = getEventEntity(eventId);
         EventFullDto dto = mapper.toFullDto(event);
-        dto.setInitiator(UserShortDto.builder()
-                .id(event.getInitiatorId())
-                .build());
+        dto.setInitiator(getInitiatorForResponse(event.getInitiatorId()));
         return dto;
     }
 
@@ -428,14 +430,40 @@ public class EventServiceImpl implements EventService {
             dto.setConfirmedRequests(0L);
         }
         dto.setViews(getViewsCount(event));
-
-        UserDto user = getUserDtoOrThrow(event.getInitiatorId());
-        dto.setInitiator(UserShortDto.builder()
-                .id(user.getId())
-                .name(user.getName())
-                .build()
-        );
+        dto.setInitiator(getInitiatorForResponse(event.getInitiatorId()));
         return dto;
+    }
+
+    private EventFullDto enrichWithViewsAndRequests(Event event, long confirmedRequests) {
+        if (event == null) {
+            return null;
+        }
+        EventFullDto dto = mapper.toFullDto(event);
+        try {
+            dto.setConfirmedRequests(confirmedRequests);
+        } catch (RetryableException | FeignException.FeignServerException e) {
+            log.warn("Не удалось загрузить счётчик заявок для события {}", event.getId(), e);
+            dto.setConfirmedRequests(0L);
+        }
+        dto.setViews(getViewsCount(event));
+        dto.setInitiator(getInitiatorForResponse(event.getInitiatorId()));
+        return dto;
+    }
+
+    private UserShortDto getInitiatorForResponse(Long initiatorId) {
+        try {
+            UserDto user = getUserDtoOrThrow(initiatorId);
+            return UserShortDto.builder()
+                    .id(user.getId())
+                    .name(user.getName())
+                    .build();
+        } catch (RetryableException | FeignException.FeignServerException e) {
+            log.warn("Не удалось загрузить имя организатора {}", initiatorId, e);
+            return UserShortDto.builder()
+                    .id(initiatorId)
+                    .name("Имя недоступно")
+                    .build();
+        }
     }
 
     private long getConfirmedRequestsCount(Event event) {

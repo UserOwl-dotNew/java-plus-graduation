@@ -108,6 +108,7 @@ services:
   ewm-event:
     image: postgres:16.1
     environment:
+      SERVER_PORT: "8081"
       POSTGRES_DB: ewm-event
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
@@ -116,7 +117,7 @@ services:
     volumes:
       - ewm-event-data:/var/lib/postgresql/data
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U postgres" ]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8081/actuator/health"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -228,6 +229,7 @@ services:
   ewm-comment:
     image: postgres:16.1
     environment:
+      SERVER_PORT: "8082"
       POSTGRES_DB: ewm-comment
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
@@ -236,7 +238,7 @@ services:
     volumes:
       - ewm-comment-data:/var/lib/postgresql/data
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U postgres" ]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8082/actuator/health"]
       interval: 10s
       timeout: 5s
       retries: 5
