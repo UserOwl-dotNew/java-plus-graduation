@@ -22,8 +22,8 @@ public class ParticipationRequestPrivateController implements ParticipationReque
     private final ParticipationRequestService requestService;
 
     @Override
-    public List<ParticipationRequestDto> getUserRequests(@PathVariable @Positive Long userId) {
-        return requestService.getUserRequests(userId);
+    public List<ParticipationRequestDto> getUserRequesters(@PathVariable @Positive Long userId) {
+        return requestService.getUserRequesters(userId);
     }
 
     @Override

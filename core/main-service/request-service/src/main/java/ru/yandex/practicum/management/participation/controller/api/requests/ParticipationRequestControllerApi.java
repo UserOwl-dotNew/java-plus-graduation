@@ -23,7 +23,7 @@ public interface ParticipationRequestControllerApi {
      * @return список запросов на участие
      */
     @GetMapping("/requests")
-    List<ParticipationRequestDto> getUserRequests(@PathVariable @Positive Long userId);
+    List<ParticipationRequestDto> getUserRequesters(@PathVariable @Positive Long userId);
 
     /**
      * Создание запроса на участие в событии.

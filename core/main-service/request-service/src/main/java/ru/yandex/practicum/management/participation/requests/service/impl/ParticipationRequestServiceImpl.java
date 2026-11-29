@@ -24,6 +24,7 @@ import ru.yandex.practicum.management.participation.requests.service.Participati
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @Service
@@ -43,8 +44,23 @@ public class ParticipationRequestServiceImpl implements ParticipationRequestServ
 
     @Override
     @Transactional(readOnly = true)
-    public List<ParticipationRequestDto> getUserRequests(Long userId) {
-        return requestRepository.findByRequestId(userId)
+    public Map<Long, Long> getConfirmedCounts(List<Long> ids) {
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+
+        return requestRepository.countByEventIdsAndStatus(ids, RequestStatus.CONFIRMED)
+                .stream()
+                .collect(Collectors.toMap(
+                        ParticipationRequestRepository.ConfirmedCount::getEventId,
+                        ParticipationRequestRepository.ConfirmedCount::getConfirmedCount
+                ));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<ParticipationRequestDto> getUserRequesters(Long userId) {
+        return requestRepository.findByRequesterId(userId)
                 .stream()
                 .map(this::toDto)
                 .collect(Collectors.toList());
@@ -60,7 +76,7 @@ public class ParticipationRequestServiceImpl implements ParticipationRequestServ
         if (event.getInitiatorId().equals(userId)) {
             throw new ConflictException("Инициатор события не может подать заявку на участие");
         }
-        if (requestRepository.findByEventIdAndRequestId(eventId, userId).isPresent()) {
+        if (requestRepository.findByEventIdAndRequesterId(eventId, userId).isPresent()) {
             throw new ConflictException("Запрос на участие уже существует");
         }
         long confirmedCount = requestRepository.countByEventIdAndStatus(eventId, RequestStatus.CONFIRMED);

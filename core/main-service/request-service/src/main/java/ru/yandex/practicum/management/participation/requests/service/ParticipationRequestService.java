@@ -5,6 +5,7 @@ import ru.yandex.practicum.management.participation.requests.dto.EventRequestSta
 import ru.yandex.practicum.management.participation.requests.dto.ParticipationRequestDto;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * Сервис для управления запросами пользователей на участие в событиях.
@@ -18,7 +19,7 @@ public interface ParticipationRequestService {
      * @param userId идентификатор пользователя
      * @return список запросов на участие
      */
-    List<ParticipationRequestDto> getUserRequests(Long userId);
+    List<ParticipationRequestDto> getUserRequesters(Long userId);
 
     /**
      * Создание запроса на участие в событии.
@@ -59,4 +60,6 @@ public interface ParticipationRequestService {
                                                        EventRequestStatusUpdateRequest updateRequest);
 
     long getConfirmedCount(Long eventId);
+
+    Map<Long, Long> getConfirmedCounts(List<Long> ids);
 }

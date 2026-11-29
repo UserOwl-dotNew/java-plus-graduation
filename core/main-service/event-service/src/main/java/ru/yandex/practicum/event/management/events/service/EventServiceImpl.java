@@ -1,6 +1,7 @@
 package ru.yandex.practicum.event.management.events.service;
 
 import feign.FeignException;
+import feign.RetryableException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -309,13 +310,19 @@ public class EventServiceImpl implements EventService {
         Page<Event> page = eventRepositoryCustom.findPublishedEvents(text, categories, paid, rangeStart, rangeEnd, pageable);
         List<Event> events = page.getContent();
 
+        Map<Long, Long> viewsMap = getViewsCountForEvents(events);
+
+        Optional<Map<Long, Long>> countsResult = loadConfirmedCounts(events);
+        Map<Long, Long> confirmedCounts = countsResult.orElseGet(Map::of);
+
         if (onlyAvailable != null && onlyAvailable) {
             events = events.stream()
-                    .filter(this::isEventAvailable)
+                    .filter(event -> event.getParticipantLimit() == 0
+                            || (countsResult.isPresent()
+                            && confirmedCounts.getOrDefault(event.getId(), 0L)
+                            < event.getParticipantLimit()))
                     .collect(Collectors.toList());
         }
-
-        Map<Long, Long> viewsMap = getViewsCountForEvents(events);
 
         if (sort != null && sort.equalsIgnoreCase(SortType.VIEWS.name())) {
             events = events.stream()
@@ -325,15 +332,13 @@ public class EventServiceImpl implements EventService {
         }
 
         List<EventShortDto> dtos = events.stream()
-                .map(mapper::toShortDto)
-                .collect(Collectors.toList());
-
-        List<Event> finalEvents = events;
-        dtos.forEach(dto -> {
-            Event event = finalEvents.get(dtos.indexOf(dto));
-            dto.setConfirmedRequests(getConfirmedRequestsCount(event));
-            dto.setViews(viewsMap.getOrDefault(event.getId(), 0L));
-        });
+                .map(event -> {
+                    EventShortDto dto = mapper.toShortDto(event);
+                    dto.setConfirmedRequests(confirmedCounts.getOrDefault(event.getId(), 0L));
+                    dto.setViews(viewsMap.getOrDefault(event.getId(), 0L));
+                    return dto;
+                })
+                .toList();
 
         EndpointHit hit = EndpointHit.builder()
                 .app(APP_NAME)
@@ -341,7 +346,7 @@ public class EventServiceImpl implements EventService {
                 .ip("0.0.0.0")
                 .timestamp(LocalDateTime.now())
                 .build();
-        statsClient.sendHit(hit);
+        sendHitSafely(hit);
 
         return dtos;
     }
@@ -382,7 +387,7 @@ public class EventServiceImpl implements EventService {
                 .ip("0.0.0.0")
                 .timestamp(LocalDateTime.now())
                 .build();
-        statsClient.sendHit(hit);
+        sendHitSafely(hit);
 
         return enrichWithViewsAndRequests(event);
     }
@@ -416,7 +421,12 @@ public class EventServiceImpl implements EventService {
             return null;
         }
         EventFullDto dto = mapper.toFullDto(event);
-        dto.setConfirmedRequests(getConfirmedRequestsCount(event));
+        try {
+            dto.setConfirmedRequests(getConfirmedRequestsCount(event));
+        } catch (RetryableException | FeignException.FeignServerException e) {
+            log.warn("Не удалось загрузить счётчик заявок для события {}", event.getId(), e);
+            dto.setConfirmedRequests(0L);
+        }
         dto.setViews(getViewsCount(event));
 
         UserDto user = getUserDtoOrThrow(event.getInitiatorId());
@@ -516,6 +526,34 @@ public class EventServiceImpl implements EventService {
         return result;
     }
 
+    private Map<Long, Long> getConfirmedRequestsCountForEvents(List<Event> events) {
+        if (events == null || events.isEmpty()) {
+            return Map.of();
+        }
+
+        List<Long> eventIds = events.stream()
+                .filter(Objects::nonNull)
+                .map(Event::getId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+
+        if (eventIds.isEmpty()) {
+            return Map.of();
+        }
+
+        return participationRequestClient.getConfirmedCounts(eventIds);
+    }
+
+    private Optional<Map<Long, Long>> loadConfirmedCounts(List<Event> events) {
+        try {
+            return Optional.of(getConfirmedRequestsCountForEvents(events));
+        } catch (RetryableException | FeignException.FeignServerException e) {
+            log.warn("Не удалось загрузить счётчики заявок", e);
+            return Optional.empty();
+        }
+    }
+
     private User getUserEntity(Long userId) {
         UserDto user = getUserDtoOrThrow(userId);
         return new User(user.getId(), user.getEmail(), user.getName());
@@ -539,6 +577,14 @@ public class EventServiceImpl implements EventService {
             return userClient.getEntity(userId);
         } catch (FeignException.NotFound e) {
             throw new NotFoundException("Пользователь с id=" + userId + " не найден");
+        }
+    }
+
+    private void sendHitSafely(EndpointHit hit) {
+        try {
+            statsClient.sendHit(hit);
+        } catch (RetryableException | FeignException.FeignServerException e) {
+            log.warn("Не удалось записать просмотр для {}", hit.getUri(), e);
         }
     }
 }
