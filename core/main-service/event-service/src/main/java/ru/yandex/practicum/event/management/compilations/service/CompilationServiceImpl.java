@@ -8,6 +8,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.yandex.practicum.common.dto.CompilationDto;
+import ru.yandex.practicum.common.dto.UserShortDto;
 import ru.yandex.practicum.common.entity.Compilation;
 import ru.yandex.practicum.common.entity.Event;
 import ru.yandex.practicum.common.exception.ConflictException;
@@ -17,6 +18,8 @@ import ru.yandex.practicum.event.management.compilations.dto.UpdateCompilationRe
 import ru.yandex.practicum.event.management.compilations.mapper.CompilationMapper;
 import ru.yandex.practicum.event.management.compilations.repository.CompilationRepository;
 import ru.yandex.practicum.event.management.events.repository.EventRepository;
+import ru.yandex.practicum.event.management.events.service.EventInitiators;
+import ru.yandex.practicum.event.management.events.service.EventRatings;
 
 import java.util.*;
 import java.util.stream.Collectors;
@@ -30,6 +33,8 @@ public class CompilationServiceImpl implements CompilationService {
     private final CompilationRepository compilationRepository;
     private final EventRepository eventRepository;
     private final CompilationMapper compilationMapper;
+    private final EventRatings eventRatings;
+    private final EventInitiators eventInitiators;
 
     @Override
     @Transactional
@@ -62,7 +67,7 @@ public class CompilationServiceImpl implements CompilationService {
 
         try {
             Compilation savedCompilation = compilationRepository.saveAndFlush(compilation);
-            return compilationMapper.toDto(savedCompilation);
+            return toDto(savedCompilation);
         } catch (DataIntegrityViolationException e) {
             throw new ConflictException(
                     "Compilation with title '" + dto.getTitle() + "' already exists"
@@ -84,7 +89,7 @@ public class CompilationServiceImpl implements CompilationService {
                 ));
 
         if (dto == null) {
-            return compilationMapper.toDto(compilation);
+            return toDto(compilation);
         }
 
         if (dto.getTitle() != null) {
@@ -123,7 +128,7 @@ public class CompilationServiceImpl implements CompilationService {
 
         try {
             Compilation savedCompilation = compilationRepository.save(compilation);
-            return compilationMapper.toDto(savedCompilation);
+            return toDto(savedCompilation);
         } catch (DataIntegrityViolationException e) {
             throw new ConflictException(
                     "Compilation with title '" + compilation.getTitle() + "' already exists"
@@ -162,11 +167,14 @@ public class CompilationServiceImpl implements CompilationService {
                         compilation -> compilation
                 ));
 
-        return compilationIds.stream()
+        List<Compilation> compilations = compilationIds.stream()
                 .map(compilationsById::get)
                 .filter(Objects::nonNull)
-                .map(compilationMapper::toDto)
                 .toList();
+        List<Event> events = compilations.stream().flatMap(compilation -> compilation.getEvents().stream()).toList();
+        Map<Long, Double> ratings = eventRatings.load(events);
+        Map<Long, UserShortDto> initiators = eventInitiators.load(events);
+        return compilations.stream().map(compilation -> compilationMapper.toDto(compilation, ratings, initiators)).toList();
     }
 
     @Override
@@ -176,6 +184,11 @@ public class CompilationServiceImpl implements CompilationService {
                         "Compilation with id=" + compId + " was not found"
                 ));
 
-        return compilationMapper.toDto(compilation);
+        return toDto(compilation);
+    }
+
+    private CompilationDto toDto(Compilation compilation) {
+        Set<Event> events = compilation.getEvents();
+        return compilationMapper.toDto(compilation, eventRatings.load(events), eventInitiators.load(events));
     }
 }

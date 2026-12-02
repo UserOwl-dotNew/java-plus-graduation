@@ -2,6 +2,7 @@ package ru.yandex.practicum.event.management.events.service;
 
 import feign.FeignException;
 import feign.RetryableException;
+import io.grpc.StatusRuntimeException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -25,10 +26,7 @@ import ru.yandex.practicum.common.exception.ConflictException;
 import ru.yandex.practicum.common.exception.NotFoundException;
 import ru.yandex.practicum.common.exception.ValidationException;
 import ru.yandex.practicum.common.openfeign.ParticipationRequestFeignClient;
-import ru.yandex.practicum.common.openfeign.StatisticsClient;
 import ru.yandex.practicum.common.openfeign.UserFeignClient;
-import ru.yandex.practicum.dto.EndpointHit;
-import ru.yandex.practicum.dto.ViewStats;
 import ru.yandex.practicum.event.management.categories.repository.CategoryRepository;
 import ru.yandex.practicum.event.management.events.dto.NewEventDto;
 import ru.yandex.practicum.event.management.events.dto.UpdateEventAdminRequest;
@@ -36,14 +34,15 @@ import ru.yandex.practicum.event.management.events.dto.UpdateEventUserRequest;
 import ru.yandex.practicum.event.management.events.mapper.EventMapper;
 import ru.yandex.practicum.event.management.events.repository.EventRepository;
 import ru.yandex.practicum.event.management.events.repository.EventRepositoryCustom;
+import ru.yandex.practicum.event.management.events.repository.EventViewRepository;
 import ru.yandex.practicum.event.management.events.utils.EventUpdateUtils;
+import ru.yandex.practicum.statistics.client.controller.AnalyzerClient;
+import ru.yandex.practicum.statistics.client.controller.CollectorClient;
+import ru.yandex.practicum.stats.grpc.dashboard.RecommendedEventProto;
 
 import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.stream.Collectors;
-
-import static ru.yandex.practicum.common.config.JacksonConfig.DATE_TIME_FORMAT;
 
 @Service
 @Slf4j
@@ -53,16 +52,15 @@ public class EventServiceImpl implements EventService {
 
     private final EventRepository repository;
     private final EventMapper mapper;
-    private final StatisticsClient statsClient;
+    private final AnalyzerClient analyzer;
+    private final CollectorClient collector;
+    private final EventRatings eventRatings;
+    private final EventInitiators eventInitiators;
+    private final EventViewRepository eventViews;
     private final UserFeignClient userClient;
     private final ParticipationRequestFeignClient participationRequestClient;
     private final CategoryRepository categoryRepository;
     private final EventRepositoryCustom eventRepositoryCustom;
-
-    private static final String APP_NAME = "ewm-service";
-    private static final DateTimeFormatter FORMATTER =
-            DateTimeFormatter.ofPattern(DATE_TIME_FORMAT);
-
 
     @Override
     public List<EventFullDto> getAdminEvents(List<Long> users, List<EventState> states, List<Long> categories,
@@ -106,9 +104,16 @@ public class EventServiceImpl implements EventService {
                     .toList();
         }
 
+        Map<Long, Double> ratings = eventRatings.load(events);
+        Map<Long, UserShortDto> initiators = eventInitiators.load(events);
         return events.stream()
-                .map(event -> enrichWithViewsAndRequests(
-                        event, confirmedCounts.getOrDefault(event.getId(), 0L)))
+                .map(event -> {
+                    EventFullDto dto = mapper.toFullDto(event);
+                    dto.setConfirmedRequests(confirmedCounts.getOrDefault(event.getId(), 0L));
+                    dto.setRating(ratings.getOrDefault(event.getId(), 0.0));
+                    dto.setInitiator(EventInitiators.display(event.getInitiatorId(), initiators));
+                    return dto;
+                })
                 .toList();
     }
 
@@ -160,21 +165,23 @@ public class EventServiceImpl implements EventService {
         }
 
         event = repository.save(event);
-        return enrichWithViewsAndRequests(event);
+        return enrichWithRatingAndRequests(event);
     }
 
     @Override
     public List<EventShortDto> getUserEvents(Long userId, int from, int size) {
         log.info("Getting events for user: userId={}", userId);
 
-        getUserEntity(userId);
+        User user = getUserEntity(userId);
+        UserShortDto initiator = UserShortDto.builder().id(user.getId()).name(user.getName()).build();
 
         Pageable pageable = PageRequest.of(from / size, size);
-        Page<Event> page = repository.findByInitiatorId(userId, pageable);
-
-        return page.getContent().stream()
-                .map(mapper::toShortDto)
-                .collect(Collectors.toList());
+        List<Event> events = repository.findByInitiatorId(userId, pageable).getContent();
+        Map<Long, Double> ratings = eventRatings.load(events);
+        Map<Long, Long> confirmed = loadConfirmedCounts(events).orElseGet(Map::of);
+        return events.stream()
+                .map(event -> toShortDto(event, confirmed, ratings, initiator))
+                .toList();
     }
 
     @Override
@@ -212,14 +219,15 @@ public class EventServiceImpl implements EventService {
         event = repository.save(event);
         log.info("Created event with id: {}", event.getId());
 
-        return mapper.toFullDto(event);
+        return enrichWithRatingAndRequests(event,
+                UserShortDto.builder().id(user.getId()).name(user.getName()).build());
     }
 
     @Override
     public EventFullDto getUserEvent(Long userId, Long eventId) {
         log.info("Getting event for user: userId={}, eventId={}", userId, eventId);
 
-        getUserEntity(userId);
+        User user = getUserEntity(userId);
 
         Event event = getEventEntity(eventId);
 
@@ -231,7 +239,8 @@ public class EventServiceImpl implements EventService {
             throw new NotFoundException("Event with id " + eventId + " not found for user " + userId);
         }
 
-        return mapper.toFullDto(event);
+        return enrichWithRatingAndRequests(event,
+                UserShortDto.builder().id(user.getId()).name(user.getName()).build());
     }
 
     @Override
@@ -239,7 +248,7 @@ public class EventServiceImpl implements EventService {
     public EventFullDto updateUserEvent(Long userId, Long eventId, UpdateEventUserRequest request) {
         log.info("Updating event by user: userId={}, eventId={}, request={}", userId, eventId, request);
 
-        getUserEntity(userId);
+        User user = getUserEntity(userId);
 
         Event event = getEventEntity(eventId);
 
@@ -279,7 +288,8 @@ public class EventServiceImpl implements EventService {
         event = repository.save(event);
         log.info("Updated event with id: {}", eventId);
 
-        return mapper.toFullDto(event);
+        return enrichWithRatingAndRequests(event,
+                UserShortDto.builder().id(user.getId()).name(user.getName()).build());
     }
 
     @Override
@@ -304,55 +314,39 @@ public class EventServiceImpl implements EventService {
             text = "";
         }
 
-        Pageable pageable;
-        if (sort != null && sort.equalsIgnoreCase(SortType.VIEWS.name())) {
-            pageable = PageRequest.of(from / size, size);
-        } else {
-            pageable = PageRequest.of(from / size, size, Sort.by("eventDate").ascending());
+        if (from < 0 || size <= 0) {
+            throw new BadRequestException("from must be non-negative and size must be positive");
         }
+        boolean sortByRating = SortType.RATING.name().equalsIgnoreCase(sort)
+                || SortType.VIEWS.name().equalsIgnoreCase(sort);
+        boolean availableOnly = Boolean.TRUE.equals(onlyAvailable);
+        boolean pageAfterFiltering = sortByRating || availableOnly || from % size != 0;
+        Pageable pageable = pageAfterFiltering ? Pageable.unpaged()
+                : PageRequest.of(from / size, size, Sort.by("eventDate").ascending());
 
-        Page<Event> page = eventRepositoryCustom.findPublishedEvents(text, categories, paid, rangeStart, rangeEnd, pageable);
-        List<Event> events = page.getContent();
-
-        Map<Long, Long> viewsMap = getViewsCountForEvents(events);
-
+        List<Event> events = eventRepositoryCustom.findPublishedEvents(
+                text, categories, paid, rangeStart, rangeEnd, pageable).getContent();
         Optional<Map<Long, Long>> countsResult = loadConfirmedCounts(events);
-        Map<Long, Long> confirmedCounts = countsResult.orElseGet(Map::of);
-
-        if (onlyAvailable != null && onlyAvailable) {
+        Map<Long, Long> confirmed = countsResult.orElseGet(Map::of);
+        if (availableOnly) {
             events = events.stream()
                     .filter(event -> event.getParticipantLimit() == 0
                             || (countsResult.isPresent()
-                            && confirmedCounts.getOrDefault(event.getId(), 0L)
-                            < event.getParticipantLimit()))
-                    .collect(Collectors.toList());
-        }
-
-        if (sort != null && sort.equalsIgnoreCase(SortType.VIEWS.name())) {
-            events = events.stream()
-                    .sorted(Comparator.comparingLong(
-                            event -> viewsMap.getOrDefault(event.getId(), 0L)))
+                            && confirmed.getOrDefault(event.getId(), 0L) < event.getParticipantLimit()))
                     .toList();
         }
 
-        List<EventShortDto> dtos = events.stream()
-                .map(event -> {
-                    EventShortDto dto = mapper.toShortDto(event);
-                    dto.setConfirmedRequests(confirmedCounts.getOrDefault(event.getId(), 0L));
-                    dto.setViews(viewsMap.getOrDefault(event.getId(), 0L));
-                    return dto;
-                })
-                .toList();
-
-        EndpointHit hit = EndpointHit.builder()
-                .app(APP_NAME)
-                .uri("/events")
-                .ip("0.0.0.0")
-                .timestamp(LocalDateTime.now())
-                .build();
-        sendHitSafely(hit);
-
-        return dtos;
+        Map<Long, Double> ratings = eventRatings.load(events);
+        if (sortByRating) {
+            events = events.stream()
+                    .sorted(Comparator.comparingDouble((Event event) -> ratings.getOrDefault(event.getId(), 0.0))
+                            .reversed().thenComparing(Event::getId))
+                    .toList();
+        }
+        if (pageAfterFiltering) {
+            events = events.stream().skip(from).limit(size).toList();
+        }
+        return toShortDtos(events, confirmed, ratings);
     }
 
     @Override
@@ -374,24 +368,56 @@ public class EventServiceImpl implements EventService {
     }
 
     @Override
-    public EventFullDto getPublicEvent(Long eventId) {
-        log.info("Getting public event: eventId={}", eventId);
+    @Transactional
+    public EventFullDto getPublicEvent(Long eventId, long userId) {
+        Event event = getPublishedEvent(eventId);
+        EventFullDto dto = enrichWithRatingAndRequests(event);
+        eventViews.recordView(userId, eventId);
+        try {
+            collector.sendView(userId, eventId);
+        } catch (StatusRuntimeException exception) {
+            if (!EventRatings.isUnavailable(exception)) {
+                throw exception;
+            }
+            log.warn("Collector is unavailable, skipping view for event {}: {}", eventId, exception.getStatus());
+        }
+        return dto;
+    }
 
+    @Override
+    public void likeEvent(Long eventId, long userId) {
+        getPublishedEvent(eventId);
+        if (!eventViews.hasViewed(userId, eventId)) {
+            throw new BadRequestException("Поставить лайк можно после просмотра события");
+        }
+        collector.sendLike(userId, eventId);
+    }
+
+    @Override
+    public List<EventShortDto> getRecommendations(long userId, int maxResults) {
+        if (maxResults <= 0) {
+            throw new BadRequestException("maxResults must be positive");
+        }
+        List<Long> ids = analyzer.getRecommendations(userId, maxResults).stream()
+                .map(RecommendedEventProto::getEventId)
+                .distinct()
+                .toList();
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, Event> publishedById = repository.findAllById(ids).stream()
+                .filter(event -> event.getState() == EventState.PUBLISHED)
+                .collect(Collectors.toMap(Event::getId, event -> event));
+        List<Event> events = ids.stream().map(publishedById::get).filter(Objects::nonNull).toList();
+        return toShortDtos(events, loadConfirmedCounts(events).orElseGet(Map::of), eventRatings.load(events));
+    }
+
+    private Event getPublishedEvent(Long eventId) {
         Event event = getEventEntity(eventId);
-
         if (event.getState() != EventState.PUBLISHED) {
             throw new NotFoundException("Event with id " + eventId + " not found");
         }
-
-        EndpointHit hit = EndpointHit.builder()
-                .app(APP_NAME)
-                .uri("/events/" + eventId)
-                .ip("0.0.0.0")
-                .timestamp(LocalDateTime.now())
-                .build();
-        sendHitSafely(hit);
-
-        return enrichWithViewsAndRequests(event);
+        return event;
     }
 
     @Override
@@ -418,35 +444,37 @@ public class EventServiceImpl implements EventService {
         return repository.existsByCategoryId(id);
     }
 
-    private EventFullDto enrichWithViewsAndRequests(Event event) {
-        if (event == null) {
-            return null;
-        }
+    private EventFullDto enrichWithRatingAndRequests(Event event) {
+        return enrichWithRatingAndRequests(event, getInitiatorForResponse(event.getInitiatorId()));
+    }
+
+    private EventFullDto enrichWithRatingAndRequests(Event event, UserShortDto initiator) {
         EventFullDto dto = mapper.toFullDto(event);
         try {
             dto.setConfirmedRequests(getConfirmedRequestsCount(event));
-        } catch (RetryableException | FeignException.FeignServerException e) {
-            log.warn("Не удалось загрузить счётчик заявок для события {}", event.getId(), e);
+        } catch (RetryableException | FeignException.FeignServerException exception) {
+            log.warn("Не удалось загрузить счётчик заявок для события {}", event.getId(), exception);
             dto.setConfirmedRequests(0L);
         }
-        dto.setViews(getViewsCount(event));
-        dto.setInitiator(getInitiatorForResponse(event.getInitiatorId()));
+        dto.setRating(event.getId() == null ? 0.0 : eventRatings.load(List.of(event)).getOrDefault(event.getId(), 0.0));
+        dto.setInitiator(initiator);
         return dto;
     }
 
-    private EventFullDto enrichWithViewsAndRequests(Event event, long confirmedRequests) {
-        if (event == null) {
-            return null;
-        }
-        EventFullDto dto = mapper.toFullDto(event);
-        try {
-            dto.setConfirmedRequests(confirmedRequests);
-        } catch (RetryableException | FeignException.FeignServerException e) {
-            log.warn("Не удалось загрузить счётчик заявок для события {}", event.getId(), e);
-            dto.setConfirmedRequests(0L);
-        }
-        dto.setViews(getViewsCount(event));
-        dto.setInitiator(getInitiatorForResponse(event.getInitiatorId()));
+    private List<EventShortDto> toShortDtos(List<Event> events, Map<Long, Long> confirmed, Map<Long, Double> ratings) {
+        Map<Long, UserShortDto> initiators = eventInitiators.load(events);
+        return events.stream()
+                .map(event -> toShortDto(event, confirmed, ratings,
+                        EventInitiators.display(event.getInitiatorId(), initiators)))
+                .toList();
+    }
+
+    private EventShortDto toShortDto(Event event, Map<Long, Long> confirmed, Map<Long, Double> ratings,
+                                     UserShortDto initiator) {
+        EventShortDto dto = mapper.toShortDto(event);
+        dto.setConfirmedRequests(confirmed.getOrDefault(event.getId(), 0L));
+        dto.setRating(ratings.getOrDefault(event.getId(), 0.0));
+        dto.setInitiator(initiator);
         return dto;
     }
 
@@ -472,86 +500,6 @@ public class EventServiceImpl implements EventService {
         }
 
         return participationRequestClient.getConfirmedCount(event.getId());
-    }
-
-    private long getViewsCount(Event event) {
-        try {
-            if (event == null || event.getId() == null) {
-                return 0L;
-            }
-
-            LocalDateTime start = event.getPublishedOn() != null
-                    ? event.getPublishedOn()
-                    : event.getCreatedOn();
-
-            if (start == null) {
-                start = LocalDateTime.now().minusDays(1);
-            }
-
-
-            List<ViewStats> stats = statsClient.getStats(
-                    start.format(FORMATTER),
-                    LocalDateTime.now().format(FORMATTER),
-                    "/events/" + event.getId(),
-                    true
-            );
-
-            return stats.isEmpty() ? 0 : stats.getFirst().getHits();
-        } catch (Exception e) {
-            log.warn("Failed to get views for event {}", event.getId(), e);
-            return 0;
-        }
-    }
-
-    private Map<Long, Long> getViewsCountForEvents(List<Event> events) {
-        if (events == null || events.isEmpty()) {
-            return Collections.emptyMap();
-        }
-
-        List<Event> validEvents = events.stream()
-                .filter(e -> e != null && e.getId() != null)
-                .toList();
-
-        if (validEvents.isEmpty()) {
-            return Collections.emptyMap();
-        }
-
-        String uris = validEvents.stream()
-                .map(e -> "/events/" + e.getId())
-                .collect(Collectors.joining(","));
-
-        LocalDateTime start = validEvents.stream()
-                .map(e -> e.getPublishedOn() != null ? e.getPublishedOn() : e.getCreatedOn())
-                .filter(Objects::nonNull)
-                .min(LocalDateTime::compareTo)
-                .orElse(LocalDateTime.now().minusDays(1));
-
-        List<ViewStats> stats;
-        try {
-            stats = statsClient.getStats(
-                    start.format(FORMATTER),
-                    LocalDateTime.now().format(FORMATTER),
-                    uris,
-                    true
-            );
-        } catch (Exception e) {
-            log.warn("Failed to get views for events", e);
-            return Collections.emptyMap();
-        }
-
-        Map<Long, Long> result = new HashMap<>();
-        for (ViewStats stat : stats) {
-            String uri = stat.getUri();
-            if (uri != null && uri.startsWith("/events/")) {
-                try {
-                    Long eventId = Long.parseLong(uri.substring("/events/".length()));
-                    result.put(eventId, stat.getHits());
-                } catch (NumberFormatException ignored) {
-                    // пропускаем невалидные uri
-                }
-            }
-        }
-        return result;
     }
 
     private Map<Long, Long> getConfirmedRequestsCountForEvents(List<Event> events) {
@@ -593,26 +541,11 @@ public class EventServiceImpl implements EventService {
                         "Category with id " + categoryId + " was not found"));
     }
 
-    private boolean isEventAvailable(Event event) {
-        if (event.getParticipantLimit() == 0) {
-            return true;
-        }
-        return getConfirmedRequestsCount(event) < event.getParticipantLimit();
-    }
-
     private UserDto getUserDtoOrThrow(Long userId) {
         try {
             return userClient.getEntity(userId);
         } catch (FeignException.NotFound e) {
             throw new NotFoundException("Пользователь с id=" + userId + " не найден");
-        }
-    }
-
-    private void sendHitSafely(EndpointHit hit) {
-        try {
-            statsClient.sendHit(hit);
-        } catch (RetryableException | FeignException.FeignServerException e) {
-            log.warn("Не удалось записать просмотр для {}", hit.getUri(), e);
         }
     }
 }

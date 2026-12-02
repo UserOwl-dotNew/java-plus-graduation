@@ -16,6 +16,10 @@
         <module>statistics-service-dto</module>
         <module>statistics-service-client</module>
         <module>statistics-service-server</module>
+        <module>serialization</module>
+        <module>collector</module>
+        <module>aggregator</module>
+        <module>analyzer</module>
     </modules>
 
     <properties>

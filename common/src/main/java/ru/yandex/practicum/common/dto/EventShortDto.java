@@ -53,9 +53,9 @@ public class EventShortDto {
     private Long confirmedRequests;
 
     /**
-     * Количество просмотров события.
+     * Рейтинг события.
      */
-    private Long views;
+    private double rating;
 
     /**
      * Дата и время проведения события.

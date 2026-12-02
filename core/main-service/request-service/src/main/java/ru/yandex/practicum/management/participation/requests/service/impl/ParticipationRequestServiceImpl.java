@@ -2,6 +2,7 @@ package ru.yandex.practicum.management.participation.requests.service.impl;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.yandex.practicum.common.dto.EventFullDto;
@@ -18,6 +19,7 @@ import ru.yandex.practicum.management.participation.requests.dto.EventRequestSta
 import ru.yandex.practicum.management.participation.requests.dto.EventRequestStatusUpdateResult;
 import ru.yandex.practicum.management.participation.requests.dto.ParticipationRequestDto;
 import ru.yandex.practicum.management.participation.requests.entity.ParticipationRequest;
+import ru.yandex.practicum.management.participation.requests.event.ParticipationRequestCreated;
 import ru.yandex.practicum.management.participation.requests.repository.ParticipationRequestRepository;
 import ru.yandex.practicum.management.participation.requests.service.ParticipationRequestService;
 
@@ -35,6 +37,7 @@ public class ParticipationRequestServiceImpl implements ParticipationRequestServ
 
     private final ParticipationRequestRepository requestRepository;
     private final EventFeignClient eventClient;
+    private final ApplicationEventPublisher events;
 
     @Override
     @Transactional(readOnly = true)
@@ -99,6 +102,7 @@ public class ParticipationRequestServiceImpl implements ParticipationRequestServ
         request.setCreated(LocalDateTime.now());
 
         ParticipationRequest saved = requestRepository.save(request);
+        events.publishEvent(new ParticipationRequestCreated(saved.getId(), saved.getRequesterId(), saved.getEventId()));
         log.info("Добавлен запрос на участие: {}", saved.getId());
         return toDto(saved);
     }

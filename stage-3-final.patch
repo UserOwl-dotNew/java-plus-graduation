@@ -1,0 +1,3166 @@
+diff --git a/README.md b/README.md
+index 3dd1a592efcdc40aa7b7b96f3988800b6da6967f..944e061887b37db59ce2d1e5b3ead053247480ed 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ Explore With Me — сервис для поиска мероприятий и организации совместного досуга. Пользователи могут создавать мероприятия, искать опубликованные события, подавать заявки на участие и оставлять комментарии. Администраторы управляют пользователями, категориями и подборками, модерируют события и комментарии.
+ 
+-На втором этапе дипломного проекта основное приложение разделено на четыре микросервиса. Публичный API доступен через Gateway по адресу `http://localhost:8080`.
++Основной API разделён на четыре микросервиса. На третьем этапе к ним добавлена система рекомендаций, которая учитывает просмотры, заявки на участие и лайки. Публичный API доступен через Gateway по адресу `http://localhost:8080`.
+ 
+ ## Архитектура
+ 
+@@ -12,15 +12,17 @@ Explore With Me — сервис для поиска мероприятий и 
+ | [`request-service`](core/main-service/request-service) | Заявки на участие, подтверждение и отклонение | `ewm-request` |
+ | [`user-service`](core/main-service/user-service) | Администрирование пользователей и предоставление данных о них | `ewm-user` |
+ | [`comment-service`](core/main-service/comment-service) | Создание, чтение, редактирование и модерация комментариев | `ewm-comment` |
+-| [`stats-server`](statistics-service/statistics-service-server) | Запись обращений и выдача статистики просмотров | `ewm-stats` |
++| [`collector`](statistics-service/collector) | Принимает действия пользователей по gRPC и публикует их в Kafka | — |
++| [`aggregator`](statistics-service/aggregator) | Читает действия, пересчитывает сходство событий и публикует его в Kafka | — |
++| [`analyzer`](statistics-service/analyzer) | Сохраняет действия и сходства, считает рейтинги и выдаёт рекомендации по gRPC | `ewm_analyzer` |
+ 
+-[`main-service`](core/main-service/pom.xml) объединяет четыре прикладных сервиса при сборке Maven. В [`common`](common) находятся общие DTO, исключения и Feign-клиенты. PostgreSQL запущен в отдельных контейнерах для каждого сервиса. Межсервисные ссылки, например `initiator_id` и `author_id`, хранятся как идентификаторы.
++[`main-service`](core/main-service/pom.xml) объединяет четыре прикладных сервиса при сборке Maven. В [`common`](common) находятся общие DTO, исключения и Feign-клиенты. Для каждого сервиса с постоянным хранилищем выделена отдельная база PostgreSQL. Межсервисные ссылки, например `initiator_id` и `author_id`, хранятся как идентификаторы.
+ 
+ - [`discovery-server`](infra/discovery-server) ведёт реестр Eureka. Панель реестра открывается на `http://localhost:8761`.
+ - [`config-server`](infra/config-server) загружает настройки из [`infra/config-repo`](infra/config-repo) в режиме `native`. Общие параметры находятся в [`application.yml`](infra/config-repo/application.yml), конфигурации прикладных сервисов — в [`core`](infra/config-repo/core), статистики — в [`statistics-service`](infra/config-repo/statistics-service).
+ - [`gateway-server`](infra/gateway-server) направляет клиентские запросы в нужный сервис по его имени в Eureka. Правила маршрутизации описаны в [`gateway-server.yml`](infra/config-repo/infra/gateway-server.yml). Параметры для запуска в контейнерах задаются в [`docker-compose.yml`](docker-compose.yml).
+ 
+-Стек проекта включает Java 21, Spring Boot 3.5, Spring Cloud 2025.0, OpenFeign, PostgreSQL и Maven.
++Стек проекта включает Java 21, Spring Boot 3.5, Spring Cloud 2025.0, OpenFeign, gRPC, Protobuf, Avro, Kafka, PostgreSQL и Maven.
+ 
+ ## Внутренний API
+ 
+@@ -33,60 +35,76 @@ Explore With Me — сервис для поиска мероприятий и 
+ | `event-service` | `GET /internal/events/exists/category/{id}` | Проверяет, есть ли события в категории перед её удалением. |
+ | `event-service` | `GET /internal/events/initiator/{id}` | Проверяет, организовал ли пользователь какие-либо события. Используется при удалении пользователя. |
+ | `user-service` | `GET /internal/users/{id}` | Возвращает `UserDto` для сервисов событий и комментариев. |
++| `user-service` | `POST /internal/users/batch` | Возвращает пользователей по списку ID. Используется для организаторов событий и авторов комментариев. |
+ | `user-service` | `GET /internal/users/{id}/exists` | Проверяет, существует ли пользователь. Используется сервисом комментариев. |
+ | `request-service` | `GET /internal/requests/event/{eventId}/confirmed-count` | Возвращает число подтверждённых заявок для одного события. |
+ | `request-service` | `GET /internal/requests/events?ids=10&ids=20` | Возвращает числа подтверждённых заявок по переданным ID событий. |
+-| `stats-server` | `POST /hit` | Принимает запись об обращении от сервиса событий. |
+-| `stats-server` | `GET /stats` | Возвращает количество просмотров по URI за период. Принимает `start`, `end`, `uris` и `unique`. |
+ 
+ Пакетный эндпоинт возвращает JSON-объект вида `{"10": 3}`. Событие `10` имеет три заявки со статусом `CONFIRMED`. Если в успешном ответе ключ `20` отсутствует, у этого события ноль подтверждённых заявок.
+ 
++## Рекомендации и рейтинг
++
++- `event-service` отправляет `VIEW` при открытии публичной карточки и `LIKE` после проверки факта просмотра. `request-service` отправляет `REGISTER` после успешного коммита заявки.
++- Collector публикует действия в `stats.user-actions.v1`. Aggregator читает этот топик, рассчитывает косинусное сходство и публикует обновления в `stats.events-similarity.v1`. Analyzer читает оба топика и хранит результаты в PostgreSQL.
++- Для пары пользователь–событие учитывается максимальный вес действия. Просмотр даёт `0.4`, заявка — `0.8`, лайк — `1.0`. Рейтинг события равен сумме этих весов по пользователям. Списки запрашивают рейтинги пачкой. При сортировке `RATING` рейтинг применяется до пагинации.
++- Рекомендации исключают события, с которыми пользователь уже взаимодействовал. Публичный API возвращает только опубликованные события. Поле `rating` в этих ответах содержит общий рейтинг события.
++
++| gRPC-сервис | RPC | Контракт и назначение |
++| --- | --- | --- |
++| `stats.service.collector.UserActionController` | `CollectUserAction` | [user_action.proto](statistics-service/serialization/proto-schemas/src/main/proto/user_action.proto) · Регистрация действия |
++| `stats.service.dashboard.RecommendationsController` | `GetRecommendationsForUser`, `GetSimilarEvents`, `GetInteractionsCount` | [recommendations.proto](statistics-service/serialization/proto-schemas/src/main/proto/recommendations.proto) · Рекомендации, похожие события и пакетное чтение рейтингов |
++
++Avro-схемы находятся в [`avro-schemas`](statistics-service/serialization/avro-schemas/src/main/avro). Адрес Kafka внутри Compose — `kafka:29092`, с хоста — `localhost:9092`. Compose создаёт оба топика с одной партицией. Клиенты gRPC получают адреса Collector и Analyzer через Eureka.
++
+ ## Запуск
+ 
+-Понадобятся JDK 21, Maven и Docker с Docker Compose. Выполни команды из корня репозитория. Сначала Maven соберёт JAR-файлы, которые используются в Dockerfile.
++Понадобятся JDK 21, Maven и Docker Compose. Выполни команды из корня репозитория. Dockerfile берут JAR-файлы из `target`, поэтому сначала собери Maven-проект.
+ 
+ ```bash
+-mvn clean package -DskipTests
+-docker compose up -d --build
++mvn clean verify
++docker compose up -d --build --remove-orphans
+ docker compose ps
++curl -i http://localhost:8080/categories
+ ```
+ 
+-Когда сервисы появятся в Eureka, проверь запрос через Gateway.
++Проверь регистрацию сервисов в Eureka на `http://localhost:8761`. Контейнер `kafka-init-topics` должен завершиться с кодом 0. Остановить окружение можно командой `docker compose down`.
+ 
+-```bash
+-curl -i http://localhost:8080/categories
+-```
++### Запуск из JAR
+ 
+-Остановить окружение можно командой `docker compose down`.
++Подними базы данных и Kafka, затем запусти приложения из корня репозитория в отдельных терминалах. Сначала запусти Discovery Server, дождись доступности порта `8761`, затем запусти Config Server и дождись его регистрации в Eureka.
+ 
+-## Публичный API и тесты
++```bash
++docker compose up -d ewm-event ewm-request ewm-user ewm-comment analyzer-db kafka-init-topics
++
++java -jar infra/discovery-server/target/discovery-server-0.0.1-SNAPSHOT.jar
++java -jar infra/config-server/target/config-server-0.0.1-SNAPSHOT.jar
++```
+ 
+-- [OpenAPI основного сервиса](ewm-main-service-spec.json) описывает события, заявки, пользователей, категории и подборки.
+-- [OpenAPI статистики](ewm-stats-service-spec.json) описывает `POST /hit` и `GET /stats`. При запуске этого проекта оба маршрута доступны через Gateway на порту `8080`.
+-- Postman-коллекции находятся в [`postman`](postman). Коллекции [основного API](postman/ewm-main-service.json) и [комментариев](postman/feature.json) используют `http://localhost:8080`. Для локального запуска [коллекции статистики](postman/ewm-stat-service.json) через Gateway замени `http://localhost:9090` на `http://localhost:8080` в копии коллекции, включая URL внутри скриптов.
++Прикладные сервисы получают адреса баз через аргументы запуска. Analyzer использует конфигурацию PostgreSQL из Config Server с портом `5438`.
+ 
+ ```bash
+-mvn test
++java -jar statistics-service/collector/target/collector-0.0.1-SNAPSHOT.jar
++java -jar statistics-service/aggregator/target/aggregator-0.0.1-SNAPSHOT.jar
++java -jar statistics-service/analyzer/target/analyzer-0.0.1-SNAPSHOT.jar
++java -jar core/main-service/user-service/target/user-service-0.0.1-SNAPSHOT.jar --spring.datasource.url=jdbc:postgresql://localhost:5436/ewm-user
++java -jar core/main-service/event-service/target/event-service-0.0.1-SNAPSHOT.jar --spring.datasource.url=jdbc:postgresql://localhost:5434/ewm-event
++java -jar core/main-service/request-service/target/request-service-0.0.1-SNAPSHOT.jar --spring.datasource.url=jdbc:postgresql://localhost:5435/ewm-request
++java -jar core/main-service/comment-service/target/comment-service-0.0.1-SNAPSHOT.jar --spring.datasource.url=jdbc:postgresql://localhost:5437/ewm-comment
++java -jar infra/gateway-server/target/gateway-server-0.0.1-SNAPSHOT.jar
+ ```
+ 
+-Учебный workflow GitHub Actions собирает проект, запускает сервисы и выполняет свой набор Postman-тестов. [Успешный прогон для коммита `0a71760`](https://github.com/UserOwl-dotNew/java-plus-graduation/actions/runs/46281068732).
++## Публичный API и тесты
+ 
+-## Счётчики и отказоустойчивость
++[OpenAPI основного сервиса](ewm-main-service-spec.json) описывает API событий, заявок, пользователей, категорий, подборок и рекомендаций. Маршруты `GET /events/{id}`, `GET /events/recommendations` и `PUT /events/{eventId}/like` требуют положительный `X-EWM-USER-ID`. Обычный `GET /events` заголовок не требует и просмотры не создаёт.
+ 
+-Публичный и административный списки событий загружают число подтверждённых заявок одним пакетным запросом на страницу с событиями. Ответ используется при фильтрации и заполнении DTO. Публичный список также загружает просмотры пачкой и использует одни и те же данные для сортировки по просмотрам и заполнения ответа.
++| Коллекция | Что проверяет |
++| --- | --- |
++| [Основной API](postman/ewm-main-service.json) | Работа основного API через Gateway и поле `rating` в ответах |
++| [Комментарии](postman/feature.json) | Создание, чтение, редактирование и модерация |
++| [Рекомендации](postman/recommendations.json) | Просмотры, заявки, лайки, расчёт рейтинга, порядок сортировки и исключение событий из рекомендаций |
+ 
+-| Недоступный сервис | Запрос через Gateway | Ответ |
+-| --- | --- | --- |
+-| `request-service` | `GET /events`, `GET /events/{id}`, `GET /admin/events` | `200`, события возвращаются с `confirmedRequests: 0`. |
+-| `request-service` | `GET /events?onlyAvailable=true` | `200`, в выдаче остаются только события без лимита участников. |
+-| `request-service` | `GET /admin/events?users=0` | `200` и пустой массив, поскольку подтвердить наличие заявок невозможно. |
+-| `stats-server` | `GET /events`, `GET /events/{id}` | `200` и `views: 0`. При сбое записи просмотра сервис пишет предупреждение в лог и возвращает ответ. |
+-| `user-service` | `GET /events/{id}` | `200`, сохраняется ID организатора, а в `initiator.name` подставляется «Имя недоступно». |
++Импортируй коллекции и запускай их целиком. По умолчанию `baseUrl` равен `http://localhost:8080`. Коллекция рекомендаций создаёт собственные данные и опрашивает Gateway, пока Kafka-обработчики не пересчитают результаты. [Архив статистики этапа 2](postman/legacy-stage-2) сохранён для истории. Маршруты `/hit` и `/stats` сняты с Gateway.
+ 
+-Для проверки создай опубликованное событие и отправляй запросы на `http://localhost:8080`, останавливая по одному сервису за раз. После каждого сценария запусти сервис и дождись его регистрации в Eureka. Команды для проверки списка без сервиса заявок:
++При сбое Analyzer публичная карточка и обычный список возвращают `rating: 0.0`. При недоступности Collector карточка по-прежнему отдаётся, а сервер пишет предупреждение о просмотре в лог. При сбое сервиса заявок публичные ответы используют `confirmedRequests: 0`, а фильтр `onlyAvailable=true` оставляет события без лимита.
+ 
+-```bash
+-docker compose stop request-service
+-curl -i http://localhost:8080/events
+-docker compose start request-service
+-```
++Для PR из `recommendations` в `main` проверь три режима [учебного workflow](.github/workflows/api-tests.yml) в GitHub Actions — `COLLECTION`, `AGGREGATION` и `ANALYZE`.
+diff --git a/common/pom.xml b/common/pom.xml
+index f84b6b251d665d07155c25a0f5cf230149212c46..3922a93fec6b4b331bfeade3c86415e75d8a6fa2 100644
+--- a/common/pom.xml
++++ b/common/pom.xml
+@@ -72,12 +72,6 @@
+             <groupId>org.springframework.cloud</groupId>
+             <artifactId>spring-cloud-openfeign-core</artifactId>
+         </dependency>
+-        <dependency>
+-            <groupId>ru.practicum</groupId>
+-            <artifactId>statistics-service-dto</artifactId>
+-            <version>0.0.1-SNAPSHOT</version>
+-            <scope>compile</scope>
+-        </dependency>
+     </dependencies>
+ 
+     <build>
+diff --git a/common/src/main/java/ru/yandex/practicum/common/config/StatisticsFeignConfig.java b/common/src/main/java/ru/yandex/practicum/common/config/StatisticsFeignConfig.java
+deleted file mode 100644
+index 72d468dec6065974bcb8fb5e72b6c4f6ad88d6a8..0000000000000000000000000000000000000000
+--- a/common/src/main/java/ru/yandex/practicum/common/config/StatisticsFeignConfig.java
++++ /dev/null
+@@ -1,12 +0,0 @@
+-package ru.yandex.practicum.common.config;
+-
+-import feign.Retryer;
+-import org.springframework.context.annotation.Bean;
+-
+-public class StatisticsFeignConfig {
+-
+-    @Bean
+-    public Retryer feignRetryer() {
+-        return new Retryer.Default(3000, 5000, 3);
+-    }
+-}
+diff --git a/common/src/main/java/ru/yandex/practicum/common/openfeign/StatisticsClient.java b/common/src/main/java/ru/yandex/practicum/common/openfeign/StatisticsClient.java
+deleted file mode 100644
+index 9975f9319d19a3a94d040be466c61fa00dcaecb9..0000000000000000000000000000000000000000
+--- a/common/src/main/java/ru/yandex/practicum/common/openfeign/StatisticsClient.java
++++ /dev/null
+@@ -1,30 +0,0 @@
+-package ru.yandex.practicum.common.openfeign;
+-
+-import org.springframework.cloud.openfeign.FeignClient;
+-import org.springframework.web.bind.annotation.GetMapping;
+-import org.springframework.web.bind.annotation.PostMapping;
+-import org.springframework.web.bind.annotation.RequestBody;
+-import org.springframework.web.bind.annotation.RequestParam;
+-import ru.yandex.practicum.common.config.StatisticsFeignConfig;
+-import ru.yandex.practicum.dto.EndpointHit;
+-import ru.yandex.practicum.dto.ViewStats;
+-
+-import java.util.List;
+-
+-@FeignClient(
+-        name = "stats-server",
+-        configuration = StatisticsFeignConfig.class
+-)
+-public interface StatisticsClient {
+-
+-    @PostMapping("/hit")
+-    void sendHit(@RequestBody EndpointHit hit);
+-
+-    @GetMapping("/stats")
+-    List<ViewStats> getStats(
+-            @RequestParam("start") String start,
+-            @RequestParam("end") String end,
+-            @RequestParam(value = "uris", required = false) String uris,
+-            @RequestParam("unique") Boolean unique
+-    );
+-}
+diff --git a/core/main-service/comment-service/src/main/java/ru/yandex/practicum/comments/service/CommentServiceImpl.java b/core/main-service/comment-service/src/main/java/ru/yandex/practicum/comments/service/CommentServiceImpl.java
+index 0e0996ccc6ac6bfe39c7b586d0c49cf153309473..33b17a6c8f1bf69bef420e37b83a656450d727a3 100644
+--- a/core/main-service/comment-service/src/main/java/ru/yandex/practicum/comments/service/CommentServiceImpl.java
++++ b/core/main-service/comment-service/src/main/java/ru/yandex/practicum/comments/service/CommentServiceImpl.java
+@@ -1,6 +1,7 @@
+ package ru.yandex.practicum.comments.service;
+ 
+ import feign.FeignException;
++import feign.RetryableException;
+ import lombok.RequiredArgsConstructor;
+ import lombok.extern.slf4j.Slf4j;
+ import org.springframework.data.domain.PageRequest;
+@@ -22,6 +23,9 @@ import ru.yandex.practicum.common.openfeign.UserFeignClient;
+ 
+ import java.time.LocalDateTime;
+ import java.util.List;
++import java.util.Map;
++import java.util.function.Function;
++import java.util.stream.Collectors;
+ 
+ @Service
+ @RequiredArgsConstructor
+@@ -54,7 +58,9 @@ public class CommentServiceImpl implements CommentService {
+         Comment savedComment = commentRepository.save(comment);
+ 
+         log.debug("Комментарий создан с id={}", savedComment.getId());
+-        return commentMapper.toDto(savedComment);
++        CommentDto result = commentMapper.toDto(savedComment);
++        result.setAuthor(new UserShortDto(userId, author.getName()));
++        return result;
+     }
+ 
+     @Override
+@@ -88,7 +94,7 @@ public class CommentServiceImpl implements CommentService {
+ 
+         Comment updatedComment = commentRepository.save(comment);
+ 
+-        return commentMapper.toDto(updatedComment);
++        return toDtoWithAuthor(updatedComment, loadAuthors(List.of(updatedComment)));
+     }
+ 
+     @Override
+@@ -139,11 +145,13 @@ public class CommentServiceImpl implements CommentService {
+             pageable = PageRequest.of(from / size, size, Sort.by("createdAt").ascending());
+         }
+ 
+-        return commentMapper.toDtoList(
+-                commentRepository
+-                        .findByEventIdAndDeletedFalse(eventId, pageable)
+-                        .getContent()
+-        );
++        List<Comment> comments = commentRepository.findByEventIdAndDeletedFalse(eventId, pageable).getContent();
++        List<CommentDto> result = commentMapper.toDtoList(comments);
++        Map<Long, UserDto> authors = loadAuthors(comments);
++        for (int index = 0; index < comments.size(); index++) {
++            setAuthor(result.get(index), comments.get(index).getAuthorId(), authors);
++        }
++        return result;
+     }
+ 
+     @Override
+@@ -162,7 +170,7 @@ public class CommentServiceImpl implements CommentService {
+                             + " не найдено"
+             );
+         }
+-        return commentMapper.toDto(comment);
++        return toDtoWithAuthor(comment, loadAuthors(List.of(comment)));
+     }
+ 
+     @Override
+@@ -181,10 +189,9 @@ public class CommentServiceImpl implements CommentService {
+             pageable = PageRequest.of(from / size, size, Sort.by("createdAt").ascending());
+         }
+ 
+-        return commentRepository
+-                .findAllByAuthorId(userId, pageable)
+-                .map(commentMapper::toDto)
+-                .getContent();
++        List<Comment> comments = commentRepository.findAllByAuthorId(userId, pageable).getContent();
++        Map<Long, UserDto> authors = loadAuthors(comments);
++        return comments.stream().map(comment -> toDtoWithAuthor(comment, authors)).toList();
+     }
+ 
+     @Override
+@@ -213,10 +220,37 @@ public class CommentServiceImpl implements CommentService {
+             pageable = PageRequest.of(from / size, size, Sort.by("createdAt").ascending());
+         }
+ 
+-        return commentRepository
+-                .findAllByEventId(eventId, pageable)
+-                .map(commentMapper::toDto)
+-                .getContent();
++        List<Comment> comments = commentRepository.findAllByEventId(eventId, pageable).getContent();
++        Map<Long, UserDto> authors = loadAuthors(comments);
++        return comments.stream().map(comment -> toDtoWithAuthor(comment, authors)).toList();
++    }
++
++    private CommentDto toDtoWithAuthor(Comment comment, Map<Long, UserDto> authors) {
++        CommentDto result = commentMapper.toDto(comment);
++        setAuthor(result, comment.getAuthorId(), authors);
++        return result;
++    }
++
++    private void setAuthor(CommentDto dto, Long authorId, Map<Long, UserDto> authors) {
++        UserDto author = authors.get(authorId);
++        if (author != null) {
++            dto.setAuthor(new UserShortDto(authorId, author.getName()));
++        } else if (dto.getAuthor() == null) {
++            dto.setAuthor(new UserShortDto(authorId, "Имя недоступно"));
++        }
++    }
++
++    private Map<Long, UserDto> loadAuthors(List<Comment> comments) {
++        List<Long> ids = comments.stream().map(Comment::getAuthorId).distinct().toList();
++        if (ids.isEmpty()) {
++            return Map.of();
++        }
++        try {
++            return userClient.getByIds(ids).stream().collect(Collectors.toMap(UserDto::getId, Function.identity()));
++        } catch (RetryableException | FeignException.FeignServerException exception) {
++            log.warn("Could not load comment authors: {}", exception.getMessage());
++            return Map.of();
++        }
+     }
+ 
+     private EventFullDto getEventOrThrow(Long eventId) {
+diff --git a/core/main-service/user-service/src/test/java/ru/yandex/practicum/user/administration/controller/AdminUserControllerTest.java b/core/main-service/user-service/src/test/java/ru/yandex/practicum/user/administration/controller/AdminUserControllerTest.java
+index dfe9f43964ce268a5229656204f369d7592b7025..a27380258da8c021709018097bbfa3f74a36ee77 100644
+--- a/core/main-service/user-service/src/test/java/ru/yandex/practicum/user/administration/controller/AdminUserControllerTest.java
++++ b/core/main-service/user-service/src/test/java/ru/yandex/practicum/user/administration/controller/AdminUserControllerTest.java
+@@ -10,7 +10,6 @@ import org.springframework.test.context.ContextConfiguration;
+ import org.springframework.test.context.bean.override.mockito.MockitoBean;
+ import org.springframework.test.web.servlet.MockMvc;
+ import ru.yandex.practicum.common.dto.UserDto;
+-import ru.yandex.practicum.common.openfeign.StatisticsClient;
+ import ru.yandex.practicum.user.administration.controller.user.AdminUserController;
+ import ru.yandex.practicum.user.administration.users.dto.NewUserRequest;
+ import ru.yandex.practicum.user.administration.users.repository.UserRepository;
+@@ -43,9 +42,6 @@ class AdminUserControllerTest {
+     @MockitoBean
+     private UserService userService;
+ 
+-    @MockitoBean
+-    private StatisticsClient statsClient;
+-
+     @MockitoBean
+     private UserRepository userRepository;
+ 
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 65de6dda64fdf660653958d34c7c8251a5999d5c..2392633d6ba39efb9c66661b69cc01e08d30b5af 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -51,44 +51,6 @@ services:
+       SPRING_CLOUD_CONFIG_DISCOVERY_SERVICE_ID: "config-server"
+       eureka.instance.prefer-ip-address: "true"
+ 
+-  stats-db:
+-    image: postgres:16.1
+-    container_name: stats-db
+-    environment:
+-      POSTGRES_DB: ewm-stats
+-      POSTGRES_USER: postgres
+-      POSTGRES_PASSWORD: postgres
+-    ports:
+-      - "5432:5432"
+-    volumes:
+-      - stats-db-data:/var/lib/postgresql/data
+-    healthcheck:
+-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+-      interval: 10s
+-      timeout: 5s
+-      retries: 5
+-
+-  stats-server:
+-    build: ./statistics-service/statistics-service-server
+-    container_name: stats-server
+-    depends_on:
+-      stats-db:
+-        condition: service_healthy
+-      eureka-server:
+-        condition: service_healthy
+-      config-server:
+-        condition: service_healthy
+-    restart: on-failure
+-    environment:
+-      SPRING_DATASOURCE_URL: "jdbc:postgresql://stats-db:5432/ewm-stats"
+-      SPRING_DATASOURCE_USERNAME: postgres
+-      SPRING_DATASOURCE_PASSWORD: postgres
+-      SPRING_APPLICATION_NAME: "stats-server"
+-      SPRING_CLOUD_CONFIG_NAME: "stats-server"
+-      eureka.client.serviceUrl.defaultZone: "http://eureka-server:8761/eureka/"
+-      eureka.instance.prefer-ip-address: "true"
+-      SPRING_JPA_HIBERNATE_DDL_AUTO: update
+-
+   ewm-db:
+     image: postgres:16.1
+     environment:
+@@ -337,8 +299,84 @@ services:
+       timeout: 5s
+       retries: 5
+ 
++  collector:
++    build: ./statistics-service/collector
++    container_name: collector
++    depends_on:
++      eureka-server:
++        condition: service_healthy
++      config-server:
++        condition: service_healthy
++      kafka-init-topics:
++        condition: service_completed_successfully
++    restart: on-failure
++    environment:
++      SERVER_PORT: "8083"
++      EUREKA_DEFAULT_ZONE: "http://eureka-server:8761/eureka/"
++      eureka.client.serviceUrl.defaultZone: "http://eureka-server:8761/eureka/"
++      eureka.instance.prefer-ip-address: "true"
++      SPRING_KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
++    healthcheck:
++      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8083/actuator/health"]
++      interval: 10s
++      timeout: 5s
++      retries: 5
++      start_period: 60s
++
++  aggregator:
++    build: ./statistics-service/aggregator
++    container_name: aggregator
++    depends_on:
++      eureka-server:
++        condition: service_healthy
++      config-server:
++        condition: service_healthy
++      kafka-init-topics:
++        condition: service_completed_successfully
++    restart: on-failure
++    environment:
++      SERVER_PORT: "8084"
++      EUREKA_DEFAULT_ZONE: "http://eureka-server:8761/eureka/"
++      eureka.client.serviceUrl.defaultZone: "http://eureka-server:8761/eureka/"
++      eureka.instance.prefer-ip-address: "true"
++      SPRING_KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
++    healthcheck:
++      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8084/actuator/health"]
++      interval: 10s
++      timeout: 5s
++      retries: 5
++      start_period: 60s
++
++  analyzer:
++    build: ./statistics-service/analyzer
++    container_name: analyzer
++    depends_on:
++      eureka-server:
++        condition: service_healthy
++      config-server:
++        condition: service_healthy
++      kafka-init-topics:
++        condition: service_completed_successfully
++      analyzer-db:
++        condition: service_healthy
++    restart: on-failure
++    environment:
++      SERVER_PORT: "8085"
++      EUREKA_DEFAULT_ZONE: "http://eureka-server:8761/eureka/"
++      eureka.client.serviceUrl.defaultZone: "http://eureka-server:8761/eureka/"
++      eureka.instance.prefer-ip-address: "true"
++      SPRING_KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
++      SPRING_DATASOURCE_URL: "jdbc:postgresql://analyzer-db:5432/ewm_analyzer"
++      SPRING_DATASOURCE_USERNAME: postgres
++      SPRING_DATASOURCE_PASSWORD: postgres
++    healthcheck:
++      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8085/actuator/health"]
++      interval: 10s
++      timeout: 5s
++      retries: 5
++      start_period: 60s
++
+ volumes:
+-  stats-db-data:
+   ewm-db-data:
+   ewm-user-data:
+   ewm-comment-data:
+diff --git a/ewm-main-service-spec.json b/ewm-main-service-spec.json
+index f28d1413f4a980b987805d72b14b954cc08a37b2..5445122368df69582a6ac83adc34439370e6d9e4 100644
+--- a/ewm-main-service-spec.json
++++ b/ewm-main-service-spec.json
+@@ -1135,7 +1135,7 @@
+             }
+           },
+           {
+-            "description": "Вариант сортировки: по дате события или по количеству просмотров",
++            "description": "По дате события или по рейтингу. VIEWS принимается как совместимый псевдоним RATING.",
+             "in": "query",
+             "name": "sort",
+             "required": false,
+@@ -1143,6 +1143,7 @@
+               "type": "string",
+               "enum": [
+                 "EVENT_DATE",
++                "RATING",
+                 "VIEWS"
+               ]
+             }
+@@ -1222,6 +1223,17 @@
+               "type": "integer",
+               "format": "int64"
+             }
++          },
++          {
++            "name": "X-EWM-USER-ID",
++            "in": "header",
++            "required": true,
++            "description": "Положительный идентификатор пользователя",
++            "schema": {
++              "type": "integer",
++              "format": "int64",
++              "minimum": 1
++            }
+           }
+         ],
+         "responses": {
+@@ -1983,6 +1995,142 @@
+           "Private: Запросы на участие"
+         ]
+       }
++    },
++    "/events/recommendations": {
++      "get": {
++        "tags": [
++          "Public: События"
++        ],
++        "summary": "Получить рекомендованные события",
++        "operationId": "getRecommendations",
++        "parameters": [
++          {
++            "name": "X-EWM-USER-ID",
++            "in": "header",
++            "required": true,
++            "description": "Положительный идентификатор пользователя",
++            "schema": {
++              "type": "integer",
++              "format": "int64",
++              "minimum": 1
++            }
++          },
++          {
++            "name": "maxResults",
++            "in": "query",
++            "schema": {
++              "type": "integer",
++              "minimum": 1,
++              "default": 10
++            }
++          }
++        ],
++        "responses": {
++          "200": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "type": "array",
++                  "items": {
++                    "$ref": "#/components/schemas/EventShortDto"
++                  }
++                }
++              }
++            },
++            "description": "События найдены"
++          },
++          "400": {
++            "content": {
++              "application/json": {
++                "example": {
++                  "status": "BAD_REQUEST",
++                  "reason": "Incorrectly made request.",
++                  "message": "Failed to convert value of type java.lang.String to required type int; nested exception is java.lang.NumberFormatException: For input string: ad",
++                  "timestamp": "2022-09-07 09:10:50"
++                },
++                "schema": {
++                  "$ref": "#/components/schemas/ApiError"
++                }
++              }
++            },
++            "description": "Запрос составлен некорректно"
++          },
++          "503": {
++            "description": "Сервис рекомендаций временно недоступен"
++          }
++        }
++      }
++    },
++    "/events/{eventId}/like": {
++      "put": {
++        "tags": [
++          "Public: События"
++        ],
++        "summary": "Поставить лайк ранее просмотренному событию",
++        "operationId": "likeEvent",
++        "parameters": [
++          {
++            "name": "eventId",
++            "in": "path",
++            "required": true,
++            "schema": {
++              "type": "integer",
++              "format": "int64"
++            }
++          },
++          {
++            "name": "X-EWM-USER-ID",
++            "in": "header",
++            "required": true,
++            "description": "Положительный идентификатор пользователя",
++            "schema": {
++              "type": "integer",
++              "format": "int64",
++              "minimum": 1
++            }
++          }
++        ],
++        "responses": {
++          "200": {
++            "description": "Действие принято"
++          },
++          "400": {
++            "content": {
++              "application/json": {
++                "example": {
++                  "status": "BAD_REQUEST",
++                  "reason": "Incorrectly made request.",
++                  "message": "Failed to convert value of type java.lang.String to required type int; nested exception is java.lang.NumberFormatException: For input string: ad",
++                  "timestamp": "2022-09-07 09:10:50"
++                },
++                "schema": {
++                  "$ref": "#/components/schemas/ApiError"
++                }
++              }
++            },
++            "description": "Запрос составлен некорректно"
++          },
++          "404": {
++            "content": {
++              "application/json": {
++                "example": {
++                  "status": "NOT_FOUND",
++                  "reason": "The required object was not found.",
++                  "message": "Event with id=13 was not found",
++                  "timestamp": "2022-09-07 09:10:50"
++                },
++                "schema": {
++                  "$ref": "#/components/schemas/ApiError"
++                }
++              }
++            },
++            "description": "Событие не найдено или недоступно"
++          },
++          "503": {
++            "description": "Сервис записи действий временно недоступен"
++          }
++        }
++      }
+     }
+   },
+   "components": {
+@@ -2144,7 +2292,7 @@
+                 },
+                 "paid": true,
+                 "title": "Знаменитое шоу 'Летающая кукуруза'",
+-                "views": 999
++                "rating": 1.4
+               },
+               {
+                 "annotation": "За почти три десятилетия группа 'Java Core' закрепились на сцене как группа, объединяющая поколения.",
+@@ -2161,7 +2309,7 @@
+                 },
+                 "paid": true,
+                 "title": "Концерт рок-группы 'Java Core'",
+-                "views": 991
++                "rating": 1.4
+               }
+             ],
+             "items": {
+@@ -2278,11 +2426,12 @@
+             "description": "Заголовок",
+             "example": "Знаменитое шоу 'Летающая кукуруза'"
+           },
+-          "views": {
+-            "type": "integer",
+-            "description": "Количество просмотрев события",
+-            "format": "int64",
+-            "example": 999
++          "rating": {
++            "type": "number",
++            "format": "double",
++            "minimum": 0,
++            "description": "Суммарный вес взаимодействий с событием",
++            "example": 1.4
+           }
+         }
+       },
+@@ -2382,11 +2531,12 @@
+             "description": "Заголовок",
+             "example": "Знаменитое шоу 'Летающая кукуруза'"
+           },
+-          "views": {
+-            "type": "integer",
+-            "description": "Количество просмотрев события",
+-            "format": "int64",
+-            "example": 999
++          "rating": {
++            "type": "number",
++            "format": "double",
++            "minimum": 0,
++            "description": "Суммарный вес взаимодействий с событием",
++            "example": 1.4
+           }
+         },
+         "description": "Краткая информация о событии",
+@@ -2406,7 +2556,7 @@
+             },
+             "paid": true,
+             "title": "Знаменитое шоу 'Летающая кукуруза'",
+-            "views": 999
++            "rating": 1.4
+           },
+           {
+             "annotation": "За почти три десятилетия группа 'Java Core' закрепились на сцене как группа, объединяющая поколения.",
+@@ -2423,7 +2573,7 @@
+             },
+             "paid": true,
+             "title": "Концерт рок-группы 'Java Core'",
+-            "views": 991
++            "rating": 1.4
+           }
+         ]
+       },
+diff --git a/infra/config-repo/infra/gateway-server.yml b/infra/config-repo/infra/gateway-server.yml
+index aa81a249d02c5424f3696d293bfa7bf750600a86..c47b5a2b78bde352753837188da5e2c45b11ed60 100644
+--- a/infra/config-repo/infra/gateway-server.yml
++++ b/infra/config-repo/infra/gateway-server.yml
+@@ -23,10 +23,6 @@ spring:
+               uri: lb://user-service
+               predicates:
+                 - Path=/admin/users/**
+-            - id: stats-server
+-              uri: lb://stats-server
+-              predicates:
+-                - Path=/hit,/stats
+           discovery:
+             locator:
+-              enabled: true
+\ No newline at end of file
++              enabled: true
+diff --git a/infra/config-repo/statistics-service/stats-server.yml b/infra/config-repo/statistics-service/stats-server.yml
+deleted file mode 100644
+index 0631638ee4d40ddd06d1ebd439bfdd5fa264298e..0000000000000000000000000000000000000000
+--- a/infra/config-repo/statistics-service/stats-server.yml
++++ /dev/null
+@@ -1,12 +0,0 @@
+-spring:
+-  datasource:
+-    url: jdbc:postgresql://127.0.0.1:5432/ewm_analyzer
+-    username: postgres
+-    password: password
+-    driver-class-name: org.postgresql.Driver
+-  jpa:
+-    hibernate:
+-      ddl-auto: create
+-    properties:
+-      hibernate:
+-        dialect: org.hibernate.dialect.PostgreSQLDialect
+\ No newline at end of file
+diff --git a/postman/ewm-main-service.json b/postman/ewm-main-service.json
+index 62b600e95bf91b6f5b0e7cf77cdf2df813da1581..00c16956ef1c361e3a287ccd581ac8d8191c7b14 100644
+--- a/postman/ewm-main-service.json
++++ b/postman/ewm-main-service.json
+@@ -1209,7 +1209,7 @@
+ 													"        const category = await api.addCategory(rnd.getCategory());\r",
+ 													"        event = await api.addEvent(user.id, rnd.getEvent(category.id));\r",
+ 													"        await pm.sendRequest({\r",
+-													"            url : \"http://localhost:8080/admin/events/\" + event.id,\r",
++													"            url : pm.variables.get(\"baseUrl\") + \"/admin/events/\" + event.id,\r",
+ 													"            method : \"PATCH\",\r",
+ 													"            header: { \"Content-Type\": \"application/json\" },\r",
+ 													"            body: JSON.stringify({\r",
+@@ -1361,7 +1361,7 @@
+ 													"    const rnd = new RandomUtils();\r",
+ 													"\r",
+ 													"    try {\r",
+-													"        const user = await api.addUser(rnd.getUser());\r",
++													"        const user = await api.addUser(rnd.getUser());\r\n        pm.collectionVariables.set(\"viewerId\", user.id);",
+ 													"        const category = await api.addCategory(rnd.getCategory());\r",
+ 													"        let event = await api.addEvent(user.id, rnd.getEvent(category.id));\r",
+ 													"        pm.collectionVariables.set(\"eid\", event.id)\r",
+@@ -1411,6 +1411,11 @@
+ 											{
+ 												"key": "Accept",
+ 												"value": "application/json"
++											},
++											{
++												"key": "X-EWM-USER-ID",
++												"value": "{{viewerId}}",
++												"type": "text"
+ 											}
+ 										],
+ 										"url": {
+@@ -1458,7 +1463,7 @@
+ 													"        pm.request.addQueryParams([`users=` + user.id, 'categories=' + category.id]);\r",
+ 													"        pm.collectionVariables.set('response', event);\r",
+ 													"        await pm.sendRequest({\r",
+-													"            url : \"http://localhost:8080/admin/events?users=\" + user.id +\"&states=PUBLISHED&categories=\" + category.id + \"&rangeStart=2022-01-06%2013%3A30%3A38&rangeEnd=2097-09-06%2013%3A30%3A38&from=0&size=1000\",\r",
++													"            url : pm.variables.get(\"baseUrl\") + \"/admin/events?users=\" + user.id +\"&states=PUBLISHED&categories=\" + category.id + \"&rangeStart=2022-01-06%2013%3A30%3A38&rangeEnd=2097-09-06%2013%3A30%3A38&from=0&size=1000\",\r",
+ 													"            method : \"GET\",\r",
+ 													"            header: { \"Content-Type\": \"application/json\" }\r",
+ 													"        }, (error, response) => {\r",
+@@ -1503,7 +1508,7 @@
+ 													"const source = pm.collectionVariables.get('response');\r",
+ 													"const target = pm.response.json()[0];\r",
+ 													"\r",
+-													"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, views, confirmedRequests, description, participantLimit, state, createdOn, publishedOn, location, requestModeration\", function () {\r",
++													"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, rating, confirmedRequests, description, participantLimit, state, createdOn, publishedOn, location, requestModeration\", function () {\r",
+ 													"pm.expect(target).to.have.property('id');\r",
+ 													"pm.expect(target).to.have.property('title');\r",
+ 													"pm.expect(target).to.have.property('annotation');\r",
+@@ -1511,7 +1516,7 @@
+ 													"pm.expect(target).to.have.property('paid');\r",
+ 													"pm.expect(target).to.have.property('eventDate');\r",
+ 													"pm.expect(target).to.have.property('initiator');\r",
+-													"pm.expect(target).to.have.property('views');\r",
++													"pm.expect(target).to.have.property('rating').that.is.a('number');\r",
+ 													"pm.expect(target).to.have.property('confirmedRequests');\r",
+ 													"pm.expect(target).to.have.property('description');\r",
+ 													"pm.expect(target).to.have.property('participantLimit');\r",
+@@ -1716,119 +1721,6 @@
+ 									},
+ 									"response": []
+ 								},
+-								{
+-									"name": "Проверка работы поля views",
+-									"event": [
+-										{
+-											"listen": "prerequest",
+-											"script": {
+-												"exec": [
+-													"const main = async () => {\r",
+-													"    const api = new API(pm);\r",
+-													"    const rnd = new RandomUtils();\r",
+-													"\r",
+-													"    try {\r",
+-													"        const user = await api.addUser(rnd.getUser());\r",
+-													"        const category = await api.addCategory(rnd.getCategory());\r",
+-													"        let event = await api.addEvent(user.id, rnd.getEvent(category.id));\r",
+-													"        event = await api.publishEvent(event.id);\r",
+-													"        await api.findEvent(event.id)\r",
+-													"        await api.findEvent(event.id)\r",
+-													"        pm.collectionVariables.set(\"eid\", event.id)\r",
+-													"    } catch(err) {\r",
+-													"        console.error(\"Ошибка при подготовке тестовых данных.\", err);\r",
+-													"    }\r",
+-													"};\r",
+-													"\r",
+-													"const interval = setInterval(() => {}, 1000);\r",
+-													"\r",
+-													"setTimeout(async () => \r",
+-													"    {\r",
+-													"        try {\r",
+-													"            // выполняем наш скрипт\r",
+-													"            await main();\r",
+-													"        } catch (e) {\r",
+-													"            console.error(e);\r",
+-													"        } finally {\r",
+-													"            clearInterval(interval);\r",
+-													"        }\r",
+-													"    },  \r",
+-													"    100 \r",
+-													");"
+-												],
+-												"type": "text/javascript"
+-											}
+-										},
+-										{
+-											"listen": "test",
+-											"script": {
+-												"exec": [
+-													"pm.test(\"Ответ должен содержать код статуса 200 и данные в формате json\", function () {\r",
+-													"    pm.response.to.be.ok;    \r",
+-													"    pm.response.to.be.withBody;\r",
+-													"    pm.response.to.be.json;\r",
+-													"});\r",
+-													"\r",
+-													"\r",
+-													"const target = pm.response.json();\r",
+-													"\r",
+-													"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, views, confirmedRequests, description, participantLimit, state, createdOn, publishedOn, location, requestModeration\", function () {\r",
+-													"pm.expect(target).to.have.property('id');\r",
+-													"pm.expect(target).to.have.property('title');\r",
+-													"pm.expect(target).to.have.property('annotation');\r",
+-													"pm.expect(target).to.have.property('category');\r",
+-													"pm.expect(target).to.have.property('paid');\r",
+-													"pm.expect(target).to.have.property('eventDate');\r",
+-													"pm.expect(target).to.have.property('initiator');\r",
+-													"pm.expect(target).to.have.property('views');\r",
+-													"pm.expect(target).to.have.property('confirmedRequests');\r",
+-													"pm.expect(target).to.have.property('description');\r",
+-													"pm.expect(target).to.have.property('participantLimit');\r",
+-													"pm.expect(target).to.have.property('state');\r",
+-													"pm.expect(target).to.have.property('createdOn');\r",
+-													"pm.expect(target).to.have.property('publishedOn');\r",
+-													"pm.expect(target).to.have.property('location');\r",
+-													"pm.expect(target).to.have.property('requestModeration');\r",
+-													"});\r",
+-													"\r",
+-													"pm.test(\"Значение поля views должно увеличится на 1 после выполнения GET запроса с уникального IP к событию\", function () {\r",
+-													"    pm.expect(target.views).equal(1);\r",
+-													"    \r",
+-													"});"
+-												],
+-												"type": "text/javascript"
+-											}
+-										}
+-									],
+-									"request": {
+-										"method": "GET",
+-										"header": [
+-											{
+-												"key": "Accept",
+-												"value": "application/json"
+-											}
+-										],
+-										"url": {
+-											"raw": "{{baseUrl}}/events/:id",
+-											"host": [
+-												"{{baseUrl}}"
+-											],
+-											"path": [
+-												"events",
+-												":id"
+-											],
+-											"variable": [
+-												{
+-													"key": "id",
+-													"value": "{{eid}}",
+-													"description": "(Required) id события"
+-												}
+-											]
+-										},
+-										"description": "Обратите внимание:\n- событие должно быть опубликовано\n- информация о событии должна включать в себя количество просмотров и количество подтвержденных запросов\n- информацию о том, что по этому эндпоинту был осуществлен и обработан запрос, нужно сохранить в сервисе статистики"
+-									},
+-									"response": []
+-								},
+ 								{
+ 									"name": "Добавление запроса на участие при participantLimit == 0",
+ 									"event": [
+@@ -4935,7 +4827,7 @@
+ 													"            await api.addEvent(user.id, eventArr[i]);\r",
+ 													"        }\r",
+ 													"        await pm.sendRequest({\r",
+-													"            url : \"http://localhost:8080/admin/events?from=0\",\r",
++													"            url : pm.variables.get(\"baseUrl\") + \"/admin/events?from=0\",\r",
+ 													"            method : \"GET\",\r",
+ 													"            header: { \"Content-Type\": \"application/json\" }\r",
+ 													"        }, (error, response) => {pm.collectionVariables.set('source', response.json())});\r",
+@@ -5077,7 +4969,7 @@
+ 													"        pm.collectionVariables.set('responseArr', eventResponseArr)\r",
+ 													"        pm.collectionVariables.set(\"uid\", user.id)\r",
+ 													"        await pm.sendRequest({\r",
+-													"            url : \"http://localhost:8080/users/\" + user.id + \"/events?from=0\",\r",
++													"            url : pm.variables.get(\"baseUrl\") + \"/users/\" + user.id + \"/events?from=0\",\r",
+ 													"            method : \"GET\",\r",
+ 													"            header: { \"Content-Type\": \"application/json\" }\r",
+ 													"        }, (error, response) => {pm.collectionVariables.set('source', response.json())});\r",
+@@ -6711,7 +6603,7 @@
+ 													"    let user;\r",
+ 													"    try {\r",
+ 													"        user = rnd.getUser();\r",
+-													"        user.email = rnd.getWord(1) + '@a.ru';\r",
++													"        user.email = rnd.getWord(15) + '@a.ru';\r",
+ 													"    } catch(err) {\r",
+ 													"        console.error(\"Ошибка при подготовке тестовых данных.\", err);\r",
+ 													"    }\r",
+@@ -7369,7 +7261,7 @@
+ 													"            await api.addUser(rnd.getUser());\r",
+ 													"        }\r",
+ 													"        await pm.sendRequest({\r",
+-													"            url : \"http://localhost:8080/admin/users?from=0\",\r",
++													"            url : pm.variables.get(\"baseUrl\") + \"/admin/users?from=0\",\r",
+ 													"            method : \"GET\",\r",
+ 													"            header: { \"Content-Type\": \"application/json\" }\r",
+ 													"        }, (error, response) => {pm.collectionVariables.set('source', response.json())});\r",
+@@ -8268,7 +8160,7 @@
+ 													"            await api.addCategory(rnd.getCategory());\r",
+ 													"        }\r",
+ 													"        await pm.sendRequest({\r",
+-													"            url : \"http://localhost:8080/categories?from=0\",\r",
++													"            url : pm.variables.get(\"baseUrl\") + \"/categories?from=0\",\r",
+ 													"            method : \"GET\",\r",
+ 													"            header: { \"Content-Type\": \"application/json\" }\r",
+ 													"        }, (error, response) => {pm.collectionVariables.set('source', response.json())});\r",
+@@ -8895,7 +8787,7 @@
+ 													"        compilation = rnd.getCompilation(event.id, event2.id);\r",
+ 													"        compilation2 = rnd.getCompilation(event.id, event2.id);\r",
+ 													"        await pm.sendRequest({\r",
+-													"            url : \"http://localhost:8080/admin/compilations\",\r",
++													"            url : pm.variables.get(\"baseUrl\") + \"/admin/compilations\",\r",
+ 													"            method : \"POST\",\r",
+ 													"            header: { \"Content-Type\": \"application/json\" },\r",
+ 													"            body: JSON.stringify({\r",
+@@ -9604,7 +9496,7 @@
+ 													"            await api.addCompilation(rnd.getCompilation());\r",
+ 													"        }\r",
+ 													"        await pm.sendRequest({\r",
+-													"            url : \"http://localhost:8080/compilations?from=0\",\r",
++													"            url : pm.variables.get(\"baseUrl\") + \"/compilations?from=0\",\r",
+ 													"            method : \"GET\",\r",
+ 													"            header: { \"Content-Type\": \"application/json\" }\r",
+ 													"        }, (error, response) => {pm.collectionVariables.set('source', response.json())});\r",
+@@ -11923,7 +11815,7 @@
+ 									"});\r",
+ 									"let body\r",
+ 									"const req = {\r",
+-									"                url: \"http://localhost:8080/admin/users?ids=\" + pm.collectionVariables.get(\"uid\"),\r",
++									"                url: pm.variables.get(\"baseUrl\") + \"/admin/users?ids=\" + pm.collectionVariables.get(\"uid\"),\r",
+ 									"                method: \"GET\",\r",
+ 									"                body: body == null ? \"\" : JSON.stringify(body),\r",
+ 									"                header: { \"Content-Type\": \"application/json\" },\r",
+@@ -12317,7 +12209,7 @@
+ 									"const source = pm.collectionVariables.get('response');\r",
+ 									"const target = pm.response.json()[0];\r",
+ 									"\r",
+-									"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, views, confirmedRequests, description, participantLimit, state, createdOn, publishedOn, location, requestModeration\", function () {\r",
++									"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, rating, confirmedRequests, description, participantLimit, state, createdOn, publishedOn, location, requestModeration\", function () {\r",
+ 									"pm.expect(target).to.have.property('id');\r",
+ 									"pm.expect(target).to.have.property('title');\r",
+ 									"pm.expect(target).to.have.property('annotation');\r",
+@@ -12325,7 +12217,7 @@
+ 									"pm.expect(target).to.have.property('paid');\r",
+ 									"pm.expect(target).to.have.property('eventDate');\r",
+ 									"pm.expect(target).to.have.property('initiator');\r",
+-									"pm.expect(target).to.have.property('views');\r",
++									"pm.expect(target).to.have.property('rating').that.is.a('number');\r",
+ 									"pm.expect(target).to.have.property('confirmedRequests');\r",
+ 									"pm.expect(target).to.have.property('description');\r",
+ 									"pm.expect(target).to.have.property('participantLimit');\r",
+@@ -12569,7 +12461,7 @@
+ 									"const source = pm.collectionVariables.get('response');\r",
+ 									"const target = pm.response.json()[0];\r",
+ 									"\r",
+-									"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, views, confirmedRequests\", function () {\r",
++									"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, rating, confirmedRequests\", function () {\r",
+ 									"pm.expect(target).to.have.property('id');\r",
+ 									"pm.expect(target).to.have.property('title');\r",
+ 									"pm.expect(target).to.have.property('annotation');\r",
+@@ -12577,7 +12469,7 @@
+ 									"pm.expect(target).to.have.property('paid');\r",
+ 									"pm.expect(target).to.have.property('eventDate');\r",
+ 									"pm.expect(target).to.have.property('initiator');\r",
+-									"pm.expect(target).to.have.property('views');\r",
++									"pm.expect(target).to.have.property('rating').that.is.a('number');\r",
+ 									"pm.expect(target).to.have.property('confirmedRequests');\r",
+ 									"});\r",
+ 									"\r",
+@@ -12673,7 +12565,7 @@
+ 									"    const rnd = new RandomUtils();\r",
+ 									"\r",
+ 									"    try {\r",
+-									"        const user = await api.addUser(rnd.getUser());\r",
++									"        const user = await api.addUser(rnd.getUser());\r\n        pm.collectionVariables.set(\"viewerId\", user.id);",
+ 									"        const category = await api.addCategory(rnd.getCategory());\r",
+ 									"        let event = await api.addEvent(user.id, rnd.getEvent(category.id));\r",
+ 									"        event = await api.publishEvent(event.id);\r",
+@@ -12716,7 +12608,7 @@
+ 									"const source = pm.collectionVariables.get('response');\r",
+ 									"const target = pm.response.json();\r",
+ 									"\r",
+-									"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, views, confirmedRequests, description, participantLimit, state, createdOn, publishedOn, location, requestModeration\", function () {\r",
++									"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, rating, confirmedRequests, description, participantLimit, state, createdOn, publishedOn, location, requestModeration\", function () {\r",
+ 									"pm.expect(target).to.have.property('id');\r",
+ 									"pm.expect(target).to.have.property('title');\r",
+ 									"pm.expect(target).to.have.property('annotation');\r",
+@@ -12724,7 +12616,7 @@
+ 									"pm.expect(target).to.have.property('paid');\r",
+ 									"pm.expect(target).to.have.property('eventDate');\r",
+ 									"pm.expect(target).to.have.property('initiator');\r",
+-									"pm.expect(target).to.have.property('views');\r",
++									"pm.expect(target).to.have.property('rating').that.is.a('number');\r",
+ 									"pm.expect(target).to.have.property('confirmedRequests');\r",
+ 									"pm.expect(target).to.have.property('description');\r",
+ 									"pm.expect(target).to.have.property('participantLimit');\r",
+@@ -12755,6 +12647,11 @@
+ 							{
+ 								"key": "Accept",
+ 								"value": "application/json"
++							},
++							{
++								"key": "X-EWM-USER-ID",
++								"value": "{{viewerId}}",
++								"type": "text"
+ 							}
+ 						],
+ 						"url": {
+@@ -14135,7 +14032,7 @@
+ 									"\r",
+ 									"let body\r",
+ 									"const req = {\r",
+-									"                url: \"http://localhost:8080/compilations?from=0&size=1000\" + pm.collectionVariables.get(\"uid\"),\r",
++									"                url: pm.variables.get(\"baseUrl\") + \"/compilations?from=0&size=1000\" + pm.collectionVariables.get(\"uid\"),\r",
+ 									"                method: \"GET\",\r",
+ 									"                body: body == null ? \"\" : JSON.stringify(body),\r",
+ 									"                header: { \"Content-Type\": \"application/json\" },\r",
+@@ -14344,7 +14241,7 @@
+ 				"type": "text/javascript",
+ 				"exec": [
+ 					"API = class {",
+-					"    constructor(postman, verbose = false, baseUrl = \"http://localhost:8080\") {",
++					"    constructor(postman, verbose = false, baseUrl = postman.variables.get(\"baseUrl\")) {",
+ 					"        this.baseUrl = baseUrl;",
+ 					"        this.pm = postman;",
+ 					"        this._verbose = verbose;",
+@@ -14390,10 +14287,6 @@
+ 					"        return this.get('/compilations/' + compId, null, \"Ошибка при поиске подборки по id\", verbose);",
+ 					"    }",
+ 					"",
+-					"    async findEvent(eventId, verbose=null) {",
+-					"        return this.get('/events/' + eventId, null, \"Ошибка при поиске события по id\", verbose);",
+-					"    }",
+-					"",
+ 					"    async findUser(userId, verbose=null) {",
+ 					"        return this.get('/admin/users?ids=' + userId, null, \"Ошибка при поиске пользователя по id\", verbose);",
+ 					"    }",
+diff --git a/postman/ewm-stat-service.json b/postman/legacy-stage-2/ewm-stat-service.json
+similarity index 100%
+rename from postman/ewm-stat-service.json
+rename to postman/legacy-stage-2/ewm-stat-service.json
+diff --git a/ewm-stats-service-spec.json b/postman/legacy-stage-2/ewm-stats-service-spec.json
+similarity index 100%
+rename from ewm-stats-service-spec.json
+rename to postman/legacy-stage-2/ewm-stats-service-spec.json
+diff --git a/postman/recommendations.json b/postman/recommendations.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..b1d973563719e9eb79c313fb2918e461fc2a26f0
+--- /dev/null
++++ b/postman/recommendations.json
+@@ -0,0 +1,733 @@
++{
++  "info": {
++    "name": "Explore With Me — рекомендации",
++    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
++  },
++  "variable": [
++    {
++      "key": "baseUrl",
++      "value": "http://localhost:8080"
++    }
++  ],
++  "event": [
++    {
++      "listen": "prerequest",
++      "script": {
++        "type": "text/javascript",
++        "exec": [
++          "if (!pm.collectionVariables.get(\"nonce\") || pm.info.requestName === \"Создать организатора\") {",
++          "    pm.collectionVariables.set(\"nonce\", Date.now().toString(36) + \"-\" + Math.random().toString(36).slice(2, 7));",
++          "    pm.collectionVariables.set(\"eventDate\", new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 19).replace(\"T\", \" \"));",
++          "}"
++        ]
++      }
++    }
++  ],
++  "item": [
++    {
++      "name": "Создать организатора",
++      "request": {
++        "method": "POST",
++        "header": [
++          {
++            "key": "Content-Type",
++            "value": "application/json"
++          }
++        ],
++        "url": "{{baseUrl}}/admin/users",
++        "body": {
++          "mode": "raw",
++          "raw": "{\"name\": \"Создать организатора\", \"email\": \"ownerId-{{nonce}}@example.com\"}",
++          "options": {
++            "raw": {
++              "language": "json"
++            }
++          }
++        }
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
++              "if (pm.response.code === 201) pm.collectionVariables.set(\"ownerId\", pm.response.json().id);"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Создать первого зрителя",
++      "request": {
++        "method": "POST",
++        "header": [
++          {
++            "key": "Content-Type",
++            "value": "application/json"
++          }
++        ],
++        "url": "{{baseUrl}}/admin/users",
++        "body": {
++          "mode": "raw",
++          "raw": "{\"name\": \"Создать первого зрителя\", \"email\": \"viewerId-{{nonce}}@example.com\"}",
++          "options": {
++            "raw": {
++              "language": "json"
++            }
++          }
++        }
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
++              "if (pm.response.code === 201) pm.collectionVariables.set(\"viewerId\", pm.response.json().id);"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Создать участника",
++      "request": {
++        "method": "POST",
++        "header": [
++          {
++            "key": "Content-Type",
++            "value": "application/json"
++          }
++        ],
++        "url": "{{baseUrl}}/admin/users",
++        "body": {
++          "mode": "raw",
++          "raw": "{\"name\": \"Создать участника\", \"email\": \"attendeeId-{{nonce}}@example.com\"}",
++          "options": {
++            "raw": {
++              "language": "json"
++            }
++          }
++        }
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
++              "if (pm.response.code === 201) pm.collectionVariables.set(\"attendeeId\", pm.response.json().id);"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Создать категорию",
++      "request": {
++        "method": "POST",
++        "header": [
++          {
++            "key": "Content-Type",
++            "value": "application/json"
++          }
++        ],
++        "url": "{{baseUrl}}/admin/categories",
++        "body": {
++          "mode": "raw",
++          "raw": "{\"name\":\"Категория {{nonce}}\"}",
++          "options": {
++            "raw": {
++              "language": "json"
++            }
++          }
++        }
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
++              "if (pm.response.code === 201) pm.collectionVariables.set(\"categoryId\", pm.response.json().id);"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Создать событие A",
++      "request": {
++        "method": "POST",
++        "header": [
++          {
++            "key": "Content-Type",
++            "value": "application/json"
++          }
++        ],
++        "url": "{{baseUrl}}/users/{{ownerId}}/events",
++        "body": {
++          "mode": "raw",
++          "raw": "{\n  \"title\": \"Проверка рекомендаций A {{nonce}}\",\n  \"annotation\": \"Тестовое событие {{nonce}} для проверки расчёта рекомендаций и рейтинга\",\n  \"description\": \"Это событие создаётся локальной коллекцией Postman, чтобы проверить публикацию, просмотры, регистрацию на мероприятие, лайки и итоговый рейтинг.\",\n  \"category\": {{categoryId}},\n  \"eventDate\": \"{{eventDate}}\",\n  \"location\": {\"lat\": 55.75, \"lon\": 37.62},\n  \"paid\": false,\n  \"participantLimit\": 2,\n  \"requestModeration\": true\n}",
++          "options": {
++            "raw": {
++              "language": "json"
++            }
++          }
++        }
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
++              "if (pm.response.code === 201) pm.collectionVariables.set(\"eventA\", pm.response.json().id);"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Опубликовать A",
++      "request": {
++        "method": "PATCH",
++        "header": [
++          {
++            "key": "Content-Type",
++            "value": "application/json"
++          }
++        ],
++        "url": "{{baseUrl}}/admin/events/{{eventA}}",
++        "body": {
++          "mode": "raw",
++          "raw": "{\"stateAction\":\"PUBLISH_EVENT\"}",
++          "options": {
++            "raw": {
++              "language": "json"
++            }
++          }
++        }
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Создать событие B",
++      "request": {
++        "method": "POST",
++        "header": [
++          {
++            "key": "Content-Type",
++            "value": "application/json"
++          }
++        ],
++        "url": "{{baseUrl}}/users/{{ownerId}}/events",
++        "body": {
++          "mode": "raw",
++          "raw": "{\n  \"title\": \"Проверка рекомендаций B {{nonce}}\",\n  \"annotation\": \"Тестовое событие {{nonce}} для проверки расчёта рекомендаций и рейтинга\",\n  \"description\": \"Это событие создаётся локальной коллекцией Postman, чтобы проверить публикацию, просмотры, регистрацию на мероприятие, лайки и итоговый рейтинг.\",\n  \"category\": {{categoryId}},\n  \"eventDate\": \"{{eventDate}}\",\n  \"location\": {\"lat\": 55.75, \"lon\": 37.62},\n  \"paid\": false,\n  \"participantLimit\": 2,\n  \"requestModeration\": true\n}",
++          "options": {
++            "raw": {
++              "language": "json"
++            }
++          }
++        }
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
++              "if (pm.response.code === 201) pm.collectionVariables.set(\"eventB\", pm.response.json().id);"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Опубликовать B",
++      "request": {
++        "method": "PATCH",
++        "header": [
++          {
++            "key": "Content-Type",
++            "value": "application/json"
++          }
++        ],
++        "url": "{{baseUrl}}/admin/events/{{eventB}}",
++        "body": {
++          "mode": "raw",
++          "raw": "{\"stateAction\":\"PUBLISH_EVENT\"}",
++          "options": {
++            "raw": {
++              "language": "json"
++            }
++          }
++        }
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Карточка без заголовка",
++      "request": {
++        "method": "GET",
++        "header": [],
++        "url": "{{baseUrl}}/events/{{eventA}}"
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Несуществующее событие",
++      "request": {
++        "method": "GET",
++        "header": [
++          {
++            "key": "X-EWM-USER-ID",
++            "value": "{{viewerId}}"
++          }
++        ],
++        "url": "{{baseUrl}}/events/9223372036854775807"
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 404\", () => pm.response.to.have.status(404));"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Лайк до просмотра",
++      "request": {
++        "method": "PUT",
++        "header": [
++          {
++            "key": "X-EWM-USER-ID",
++            "value": "{{attendeeId}}"
++          }
++        ],
++        "url": "{{baseUrl}}/events/{{eventB}}/like"
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Первый зритель открывает A",
++      "request": {
++        "method": "GET",
++        "header": [
++          {
++            "key": "X-EWM-USER-ID",
++            "value": "{{viewerId}}"
++          }
++        ],
++        "url": "{{baseUrl}}/events/{{eventA}}"
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Первый зритель открывает B",
++      "request": {
++        "method": "GET",
++        "header": [
++          {
++            "key": "X-EWM-USER-ID",
++            "value": "{{viewerId}}"
++          }
++        ],
++        "url": "{{baseUrl}}/events/{{eventB}}"
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Участник отправляет заявку на A",
++      "request": {
++        "method": "POST",
++        "header": [],
++        "url": "{{baseUrl}}/users/{{attendeeId}}/requests?eventId={{eventA}}"
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
++              "pm.test(\"Заявка ожидает модерации\", () => pm.expect(pm.response.json().status).to.equal(\"PENDING\"));"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Повторная заявка на A",
++      "request": {
++        "method": "POST",
++        "header": [],
++        "url": "{{baseUrl}}/users/{{attendeeId}}/requests?eventId={{eventA}}"
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 409\", () => pm.response.to.have.status(409));"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Дождаться рейтингов 1.2 и 0.4",
++      "request": {
++        "method": "GET",
++        "header": [],
++        "url": "{{baseUrl}}/events?text={{nonce}}&sort=RATING"
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
++              "const target = pm.variables.replaceIn(\"{{baseUrl}}/events?text={{nonce}}&sort=RATING\");",
++              "const deadline = Date.now() + 12000;",
++              "function check(error, response) {",
++              "    let data;",
++              "    if (!error && response.code === 200) {",
++              "        try { data = response.json(); } catch (ignored) { data = null; }",
++              "        if (Array.isArray(data) && (data.length === 2 && data[0].id === Number(pm.collectionVariables.get(\"eventA\")) && Math.abs(data[0].rating - 1.2) < 0.000001 && data[1].id === Number(pm.collectionVariables.get(\"eventB\")) && Math.abs(data[1].rating - 0.4) < 0.000001)) {",
++              "            pm.test(\"Заявка учитывается один раз, порядок A, B\", () => pm.expect(true).to.equal(true));",
++              "            return;",
++              "        }",
++              "    }",
++              "    if (Date.now() >= deadline) {",
++              "        pm.test(\"Заявка учитывается один раз, порядок A, B\", () => {",
++              "            pm.expect.fail(\"Ожидаемое состояние не появилось. Последний ответ: \" + JSON.stringify(data || null));",
++              "        });",
++              "        return;",
++              "    }",
++              "    setTimeout(() => pm.sendRequest({url: target, header: {}}, check), 300);",
++              "}",
++              "check(null, pm.response);"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Дождаться рекомендации B",
++      "request": {
++        "method": "GET",
++        "header": [
++          {
++            "key": "X-EWM-USER-ID",
++            "value": "{{attendeeId}}"
++          }
++        ],
++        "url": "{{baseUrl}}/events/recommendations"
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
++              "const target = pm.variables.replaceIn(\"{{baseUrl}}/events/recommendations\");",
++              "const deadline = Date.now() + 12000;",
++              "function check(error, response) {",
++              "    let data;",
++              "    if (!error && response.code === 200) {",
++              "        try { data = response.json(); } catch (ignored) { data = null; }",
++              "        if (Array.isArray(data) && (data.some(e => e.id === Number(pm.collectionVariables.get(\"eventB\"))) && !data.some(e => e.id === Number(pm.collectionVariables.get(\"eventA\"))))) {",
++              "            pm.test(\"B рекомендовано, A исключено\", () => pm.expect(true).to.equal(true));",
++              "            return;",
++              "        }",
++              "    }",
++              "    if (Date.now() >= deadline) {",
++              "        pm.test(\"B рекомендовано, A исключено\", () => {",
++              "            pm.expect.fail(\"Ожидаемое состояние не появилось. Последний ответ: \" + JSON.stringify(data || null));",
++              "        });",
++              "        return;",
++              "    }",
++              "    setTimeout(() => pm.sendRequest({url: target, header: {\"X-EWM-USER-ID\":pm.collectionVariables.get(\"attendeeId\")}}, check), 300);",
++              "}",
++              "check(null, pm.response);"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Участник открывает B",
++      "request": {
++        "method": "GET",
++        "header": [
++          {
++            "key": "X-EWM-USER-ID",
++            "value": "{{attendeeId}}"
++          }
++        ],
++        "url": "{{baseUrl}}/events/{{eventB}}"
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Лайк после просмотра",
++      "request": {
++        "method": "PUT",
++        "header": [
++          {
++            "key": "X-EWM-USER-ID",
++            "value": "{{attendeeId}}"
++          }
++        ],
++        "url": "{{baseUrl}}/events/{{eventB}}/like"
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Повторный просмотр B",
++      "request": {
++        "method": "GET",
++        "header": [
++          {
++            "key": "X-EWM-USER-ID",
++            "value": "{{attendeeId}}"
++          }
++        ],
++        "url": "{{baseUrl}}/events/{{eventB}}"
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Повторный лайк",
++      "request": {
++        "method": "PUT",
++        "header": [
++          {
++            "key": "X-EWM-USER-ID",
++            "value": "{{attendeeId}}"
++          }
++        ],
++        "url": "{{baseUrl}}/events/{{eventB}}/like"
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Дождаться рейтинга 1.4",
++      "request": {
++        "method": "GET",
++        "header": [],
++        "url": "{{baseUrl}}/events?text={{nonce}}&sort=RATING"
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
++              "const target = pm.variables.replaceIn(\"{{baseUrl}}/events?text={{nonce}}&sort=RATING\");",
++              "const deadline = Date.now() + 12000;",
++              "function check(error, response) {",
++              "    let data;",
++              "    if (!error && response.code === 200) {",
++              "        try { data = response.json(); } catch (ignored) { data = null; }",
++              "        if (Array.isArray(data) && (data.length === 2 && data[0].id === Number(pm.collectionVariables.get(\"eventB\")) && Math.abs(data[0].rating - 1.4) < 0.000001 && data[1].id === Number(pm.collectionVariables.get(\"eventA\")))) {",
++              "            pm.test(\"Лайк учитывается один раз, порядок B, A\", () => pm.expect(true).to.equal(true));",
++              "            return;",
++              "        }",
++              "    }",
++              "    if (Date.now() >= deadline) {",
++              "        pm.test(\"Лайк учитывается один раз, порядок B, A\", () => {",
++              "            pm.expect.fail(\"Ожидаемое состояние не появилось. Последний ответ: \" + JSON.stringify(data || null));",
++              "        });",
++              "        return;",
++              "    }",
++              "    setTimeout(() => pm.sendRequest({url: target, header: {}}, check), 300);",
++              "}",
++              "check(null, pm.response);"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Дождаться исключения B из рекомендаций",
++      "request": {
++        "method": "GET",
++        "header": [
++          {
++            "key": "X-EWM-USER-ID",
++            "value": "{{attendeeId}}"
++          }
++        ],
++        "url": "{{baseUrl}}/events/recommendations"
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
++              "const target = pm.variables.replaceIn(\"{{baseUrl}}/events/recommendations\");",
++              "const deadline = Date.now() + 12000;",
++              "function check(error, response) {",
++              "    let data;",
++              "    if (!error && response.code === 200) {",
++              "        try { data = response.json(); } catch (ignored) { data = null; }",
++              "        if (Array.isArray(data) && (!data.some(e => e.id === Number(pm.collectionVariables.get(\"eventB\"))) && !data.some(e => e.id === Number(pm.collectionVariables.get(\"eventA\"))))) {",
++              "            pm.test(\"Оба просмотренных или зарегистрированных события исключены\", () => pm.expect(true).to.equal(true));",
++              "            return;",
++              "        }",
++              "    }",
++              "    if (Date.now() >= deadline) {",
++              "        pm.test(\"Оба просмотренных или зарегистрированных события исключены\", () => {",
++              "            pm.expect.fail(\"Ожидаемое состояние не появилось. Последний ответ: \" + JSON.stringify(data || null));",
++              "        });",
++              "        return;",
++              "    }",
++              "    setTimeout(() => pm.sendRequest({url: target, header: {\"X-EWM-USER-ID\":pm.collectionVariables.get(\"attendeeId\")}}, check), 300);",
++              "}",
++              "check(null, pm.response);"
++            ]
++          }
++        }
++      ]
++    },
++    {
++      "name": "Старый /stats снят с Gateway",
++      "request": {
++        "method": "GET",
++        "header": [],
++        "url": "{{baseUrl}}/stats"
++      },
++      "event": [
++        {
++          "listen": "test",
++          "script": {
++            "type": "text/javascript",
++            "exec": [
++              "pm.test(\"HTTP 404\", () => pm.response.to.have.status(404));"
++            ]
++          }
++        }
++      ]
++    }
++  ]
++}
+diff --git a/statistics-service/aggregator/Dockerfile b/statistics-service/aggregator/Dockerfile
+new file mode 100644
+index 0000000000000000000000000000000000000000..27f2376767b529facc17c03e7e6134cb878ca710
+--- /dev/null
++++ b/statistics-service/aggregator/Dockerfile
+@@ -0,0 +1,4 @@
++FROM eclipse-temurin:21-jre-alpine
++WORKDIR /app
++COPY target/*-SNAPSHOT.jar app.jar
++ENTRYPOINT ["java", "-jar", "app.jar"]
+diff --git a/statistics-service/analyzer/Dockerfile b/statistics-service/analyzer/Dockerfile
+new file mode 100644
+index 0000000000000000000000000000000000000000..27f2376767b529facc17c03e7e6134cb878ca710
+--- /dev/null
++++ b/statistics-service/analyzer/Dockerfile
+@@ -0,0 +1,4 @@
++FROM eclipse-temurin:21-jre-alpine
++WORKDIR /app
++COPY target/*-SNAPSHOT.jar app.jar
++ENTRYPOINT ["java", "-jar", "app.jar"]
+diff --git a/statistics-service/collector/Dockerfile b/statistics-service/collector/Dockerfile
+new file mode 100644
+index 0000000000000000000000000000000000000000..27f2376767b529facc17c03e7e6134cb878ca710
+--- /dev/null
++++ b/statistics-service/collector/Dockerfile
+@@ -0,0 +1,4 @@
++FROM eclipse-temurin:21-jre-alpine
++WORKDIR /app
++COPY target/*-SNAPSHOT.jar app.jar
++ENTRYPOINT ["java", "-jar", "app.jar"]
+diff --git a/statistics-service/pom.xml b/statistics-service/pom.xml
+index 6913f07fd98f474edc13ffb397406bfa56094f2e..d478d2efd1a466e11a80e4ac1968e9e781232e64 100644
+--- a/statistics-service/pom.xml
++++ b/statistics-service/pom.xml
+@@ -13,9 +13,7 @@
+     <packaging>pom</packaging>
+ 
+     <modules>
+-        <module>statistics-service-dto</module>
+         <module>statistics-service-client</module>
+-        <module>statistics-service-server</module>
+         <module>serialization</module>
+         <module>collector</module>
+         <module>aggregator</module>
+@@ -28,12 +26,6 @@
+         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+     </properties>
+     <dependencies>
+-        <dependency>
+-            <groupId>ru.practicum</groupId>
+-            <artifactId>statistics-service-dto</artifactId>
+-            <version>0.0.1-SNAPSHOT</version>
+-            <scope>compile</scope>
+-        </dependency>
+         <dependency>
+             <groupId>org.projectlombok</groupId>
+             <artifactId>lombok</artifactId>
+diff --git a/statistics-service/statistics-service-client/pom.xml b/statistics-service/statistics-service-client/pom.xml
+index 4333353573fc220a50eacceb4b81848203808a8f..4810cf445250f6d61e5a8ab2020bffca15f793df 100644
+--- a/statistics-service/statistics-service-client/pom.xml
++++ b/statistics-service/statistics-service-client/pom.xml
+@@ -29,53 +29,5 @@
+             <artifactId>grpc-client-spring-boot-starter</artifactId>
+             <version>3.1.0.RELEASE</version>
+         </dependency>
+-
+-        <dependency>
+-            <groupId>ru.practicum</groupId>
+-            <artifactId>common</artifactId>
+-            <version>${project.version}</version>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>ru.practicum</groupId>
+-            <artifactId>statistics-service-dto</artifactId>
+-            <version>${project.version}</version>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>org.springframework.boot</groupId>
+-            <artifactId>spring-boot-starter-web</artifactId>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>org.springframework.boot</groupId>
+-            <artifactId>spring-boot-starter-actuator</artifactId>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>org.projectlombok</groupId>
+-            <artifactId>lombok</artifactId>
+-            <optional>true</optional>
+-        </dependency>
+-
+     </dependencies>
+-
+-    <build>
+-        <plugins>
+-            <plugin>
+-                <groupId>org.apache.maven.plugins</groupId>
+-                <artifactId>maven-compiler-plugin</artifactId>
+-                <version>3.13.0</version>
+-                <configuration>
+-                    <annotationProcessorPaths>
+-                        <path>
+-                            <groupId>org.projectlombok</groupId>
+-                            <artifactId>lombok</artifactId>
+-                            <version>1.18.32</version>
+-                        </path>
+-                    </annotationProcessorPaths>
+-                </configuration>
+-            </plugin>
+-        </plugins>
+-    </build>
+ </project>
+diff --git a/statistics-service/statistics-service-client/src/main/java/ru/yandex/practicum/statistics/client/RestTemplateConfig.java b/statistics-service/statistics-service-client/src/main/java/ru/yandex/practicum/statistics/client/RestTemplateConfig.java
+deleted file mode 100644
+index 4fd2556f2c2d522f7e611d052085171fee4050ed..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-client/src/main/java/ru/yandex/practicum/statistics/client/RestTemplateConfig.java
++++ /dev/null
+@@ -1,23 +0,0 @@
+-package ru.yandex.practicum.statistics.client;
+-
+-import org.springframework.context.annotation.Bean;
+-import org.springframework.context.annotation.Configuration;
+-import org.springframework.web.client.RestTemplate;
+-
+-/**
+- * Конфигурация для создания бина RestTemplate.
+- * Используется для HTTP-запросов к сервису статистики.
+- */
+-@Configuration
+-public class RestTemplateConfig {
+-
+-    /**
+-     * Создание бина RestTemplate для выполнения HTTP-запросов.
+-     *
+-     * @return экземпляр RestTemplate
+-     */
+-    @Bean
+-    public RestTemplate restTemplate() {
+-        return new RestTemplate();
+-    }
+-}
+\ No newline at end of file
+diff --git a/statistics-service/statistics-service-client/src/main/java/ru/yandex/practicum/statistics/client/controller/StatsClient.java b/statistics-service/statistics-service-client/src/main/java/ru/yandex/practicum/statistics/client/controller/StatsClient.java
+deleted file mode 100644
+index bb0bff0fcdce9eff7f31a88561a66ffebaa1217c..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-client/src/main/java/ru/yandex/practicum/statistics/client/controller/StatsClient.java
++++ /dev/null
+@@ -1,67 +0,0 @@
+-package ru.yandex.practicum.statistics.client.controller;
+-
+-import lombok.RequiredArgsConstructor;
+-import lombok.extern.slf4j.Slf4j;
+-import org.springframework.beans.factory.annotation.Value;
+-import org.springframework.core.ParameterizedTypeReference;
+-import org.springframework.http.HttpMethod;
+-import org.springframework.http.ResponseEntity;
+-import org.springframework.stereotype.Component;
+-import org.springframework.web.client.RestTemplate;
+-import org.springframework.web.util.UriComponentsBuilder;
+-import ru.yandex.practicum.dto.EndpointHit;
+-import ru.yandex.practicum.dto.ViewStats;
+-import ru.yandex.practicum.statistics.client.controller.api.StatsClientApi;
+-
+-import java.util.List;
+-
+-@Slf4j
+-@Component
+-@RequiredArgsConstructor
+-public class StatsClient implements StatsClientApi {
+-
+-    private final RestTemplate restTemplate;
+-
+-    @Value("${stats-server.url:http://localhost:9090}")
+-    private String serverUrl;
+-
+-    @Override
+-    public void sendHit(EndpointHit hit) {
+-        try {
+-            restTemplate.postForEntity(serverUrl + "/hit", hit, Void.class);
+-            log.info("Отправлен хит: {}", hit);
+-        } catch (Exception e) {
+-            log.error("Ошибка при отправке хита: {}", e.getMessage());
+-        }
+-    }
+-
+-    @Override
+-    public List<ViewStats> getStats(String start, String end, List<String> uris, Boolean unique) {
+-        try {
+-            UriComponentsBuilder builder = UriComponentsBuilder.fromHttpUrl(serverUrl + "/stats")
+-                    .queryParam("start", start)
+-                    .queryParam("end", end)
+-                    .queryParam("uris", String.join(",", uris))
+-                    .queryParam("unique", unique);
+-
+-            String url = builder.build().toUriString();
+-            log.info("Requesting stats: {}", url);
+-
+-            ResponseEntity<List<ViewStats>> response = restTemplate.exchange(
+-                    url,
+-                    HttpMethod.GET,
+-                    null,
+-                    new ParameterizedTypeReference<List<ViewStats>>() {
+-                    }
+-            );
+-
+-            log.info("Stats response status: {}", response.getStatusCode());
+-            log.info("Stats response body: {}", response.getBody());
+-
+-            return response.getBody() != null ? response.getBody() : List.of();
+-        } catch (Exception e) {
+-            log.error("Error getting stats: {}", e.getMessage(), e);
+-            return List.of();
+-        }
+-    }
+-}
+diff --git a/statistics-service/statistics-service-client/src/main/java/ru/yandex/practicum/statistics/client/controller/api/StatsClientApi.java b/statistics-service/statistics-service-client/src/main/java/ru/yandex/practicum/statistics/client/controller/api/StatsClientApi.java
+deleted file mode 100644
+index 61e747926b98a8764ff6722733ee622c53a5c6af..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-client/src/main/java/ru/yandex/practicum/statistics/client/controller/api/StatsClientApi.java
++++ /dev/null
+@@ -1,31 +0,0 @@
+-package ru.yandex.practicum.statistics.client.controller.api;
+-
+-import ru.yandex.practicum.dto.EndpointHit;
+-import ru.yandex.practicum.dto.ViewStats;
+-
+-import java.util.List;
+-
+-/**
+- * API клиента для взаимодействия с сервисом статистики.
+- * Определяет методы для отправки хитов и получения статистики.
+- */
+-public interface StatsClientApi {
+-
+-    /**
+-     * Отправка хита в сервис статистики.
+-     *
+-     * @param hit данные хита (приложение, URI, IP, временная метка)
+-     */
+-    void sendHit(EndpointHit hit);
+-
+-    /**
+-     * Получение статистики просмотров по заданным параметрам.
+-     *
+-     * @param start  начальная дата и время периода
+-     * @param end    конечная дата и время периода
+-     * @param uris   список URI для фильтрации (опционально)
+-     * @param unique флаг подсчета уникальных IP-адресов
+-     * @return список статистики просмотров
+-     */
+-    List<ViewStats> getStats(String start, String end, List<String> uris, Boolean unique);
+-}
+\ No newline at end of file
+diff --git a/statistics-service/statistics-service-dto/pom.xml b/statistics-service/statistics-service-dto/pom.xml
+deleted file mode 100644
+index 47c098225b1f4571e5be33d2d8597f101626a606..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-dto/pom.xml
++++ /dev/null
+@@ -1,58 +0,0 @@
+-<?xml version="1.0" encoding="UTF-8"?>
+-<project xmlns="http://maven.apache.org/POM/4.0.0"
+-         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+-    <modelVersion>4.0.0</modelVersion>
+-    <parent>
+-        <groupId>ru.practicum</groupId>
+-        <artifactId>explore-with-me</artifactId>
+-        <version>0.0.1-SNAPSHOT</version>
+-        <relativePath>../../pom.xml</relativePath>
+-    </parent>
+-
+-    <artifactId>statistics-service-dto</artifactId>
+-
+-    <properties>
+-        <maven.compiler.source>21</maven.compiler.source>
+-        <maven.compiler.target>21</maven.compiler.target>
+-        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+-    </properties>
+-
+-    <dependencies>
+-        <dependency>
+-            <groupId>org.springframework.boot</groupId>
+-            <artifactId>spring-boot-starter-validation</artifactId>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>com.fasterxml.jackson.core</groupId>
+-            <artifactId>jackson-annotations</artifactId>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>org.projectlombok</groupId>
+-            <artifactId>lombok</artifactId>
+-            <optional>true</optional>
+-        </dependency>
+-    </dependencies>
+-
+-    <build>
+-        <plugins>
+-            <plugin>
+-                <groupId>org.apache.maven.plugins</groupId>
+-                <artifactId>maven-compiler-plugin</artifactId>
+-                <version>3.13.0</version>
+-                <configuration>
+-                    <annotationProcessorPaths>
+-                        <path>
+-                            <groupId>org.projectlombok</groupId>
+-                            <artifactId>lombok</artifactId>
+-                            <version>1.18.32</version>
+-                        </path>
+-                    </annotationProcessorPaths>
+-                </configuration>
+-            </plugin>
+-        </plugins>
+-    </build>
+-
+-</project>
+\ No newline at end of file
+diff --git a/statistics-service/statistics-service-dto/src/main/java/ru/yandex/practicum/dto/EndpointHit.java b/statistics-service/statistics-service-dto/src/main/java/ru/yandex/practicum/dto/EndpointHit.java
+deleted file mode 100644
+index 8af92cbf2e98c84c8874418595208ff37e762c44..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-dto/src/main/java/ru/yandex/practicum/dto/EndpointHit.java
++++ /dev/null
+@@ -1,55 +0,0 @@
+-package ru.yandex.practicum.dto;
+-
+-import com.fasterxml.jackson.annotation.JsonFormat;
+-import jakarta.validation.constraints.NotBlank;
+-import jakarta.validation.constraints.Pattern;
+-import lombok.AllArgsConstructor;
+-import lombok.Builder;
+-import lombok.Data;
+-import lombok.NoArgsConstructor;
+-
+-import java.time.LocalDateTime;
+-
+-/**
+- * DTO для записи запроса (хита) к сервису статистики.
+- * Содержит информацию о сервисе, URI, IP-адресе и временной метке.
+- */
+-@Builder
+-@Data
+-@AllArgsConstructor
+-@NoArgsConstructor
+-public class EndpointHit {
+-    public static final String DATE_TIME_FORMAT = "yyyy-MM-dd HH:mm:ss";
+-    /**
+-     * Название сервиса, отправившего запрос.
+-     * Не может быть пустым.
+-     */
+-    @NotBlank(message = "Название сервиса не должно быть пустым")
+-    private String app;
+-
+-    /**
+-     * URI запрошенного эндпоинта.
+-     * Не может быть пустым.
+-     */
+-    @NotBlank(message = "URI не должен быть пустым")
+-    private String uri;
+-
+-    /**
+-     * IP-адрес клиента, отправившего запрос.
+-     * Должен быть валидным IPv4-адресом.
+-     * Не может быть пустым.
+-     */
+-    @NotBlank(message = "IP-адрес не должен быть пустым")
+-    @Pattern(
+-            regexp = "^(25[0-5]|2[0-4]\\d|1\\d{2}|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d{2}|[1-9]?\\d)){3}$",
+-            message = "Неверный формат IP-адреса"
+-    )
+-    private String ip;
+-
+-    /**
+-     * Временная метка запроса.
+-     * Формат: yyyy-MM-dd HH:mm:ss
+-     */
+-    @JsonFormat(pattern = DATE_TIME_FORMAT)
+-    private LocalDateTime timestamp;
+-}
+\ No newline at end of file
+diff --git a/statistics-service/statistics-service-dto/src/main/java/ru/yandex/practicum/dto/ViewStats.java b/statistics-service/statistics-service-dto/src/main/java/ru/yandex/practicum/dto/ViewStats.java
+deleted file mode 100644
+index 37bf774566cd19ea60c07e121c20aa8a7d014e86..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-dto/src/main/java/ru/yandex/practicum/dto/ViewStats.java
++++ /dev/null
+@@ -1,30 +0,0 @@
+-package ru.yandex.practicum.dto;
+-
+-import lombok.AllArgsConstructor;
+-import lombok.Data;
+-import lombok.NoArgsConstructor;
+-
+-/**
+- * DTO для отображения статистики просмотров.
+- * Содержит информацию о сервисе, URI и количестве просмотров.
+- */
+-@Data
+-@AllArgsConstructor
+-@NoArgsConstructor
+-public class ViewStats {
+-
+-    /**
+-     * Название сервиса.
+-     */
+-    private String app;
+-
+-    /**
+-     * URI запрошенного эндпоинта.
+-     */
+-    private String uri;
+-
+-    /**
+-     * Количество просмотров (хитов) для данного URI.
+-     */
+-    private Long hits;
+-}
+\ No newline at end of file
+diff --git a/statistics-service/statistics-service-server/Dockerfile b/statistics-service/statistics-service-server/Dockerfile
+deleted file mode 100644
+index aeb5548f372091cecf60cb940ed6622ff8d8a6bf..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/Dockerfile
++++ /dev/null
+@@ -1,8 +0,0 @@
+-FROM eclipse-temurin:21-jdk-alpine
+-LABEL authors="dima"
+-ENV APP_HOME=/app
+-RUN mkdir $APP_HOME
+-WORKDIR $APP_HOME
+-COPY target/*.jar app.jar
+-
+-ENTRYPOINT ["java", "-jar", "app.jar"]
+\ No newline at end of file
+diff --git a/statistics-service/statistics-service-server/pom.xml b/statistics-service/statistics-service-server/pom.xml
+deleted file mode 100644
+index ea3f6e474b2f4bc64b16d486cffd59be336feaf4..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/pom.xml
++++ /dev/null
+@@ -1,139 +0,0 @@
+-<?xml version="1.0" encoding="UTF-8"?>
+-<project xmlns="http://maven.apache.org/POM/4.0.0"
+-         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+-    <modelVersion>4.0.0</modelVersion>
+-    <parent>
+-        <groupId>ru.practicum</groupId>
+-        <artifactId>explore-with-me</artifactId>
+-        <version>0.0.1-SNAPSHOT</version>
+-        <relativePath>../../pom.xml</relativePath>
+-    </parent>
+-
+-    <artifactId>stats-server</artifactId>
+-
+-    <properties>
+-        <maven.compiler.source>21</maven.compiler.source>
+-        <maven.compiler.target>21</maven.compiler.target>
+-        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+-    </properties>
+-
+-    <dependencies>
+-        <dependency>
+-            <groupId>ru.practicum</groupId>
+-            <artifactId>statistics-service-dto</artifactId>
+-            <version>${project.version}</version>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>ru.practicum</groupId>
+-            <artifactId>statistics-service-client</artifactId>
+-            <version>${project.version}</version>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>org.springframework.boot</groupId>
+-            <artifactId>spring-boot-starter-web</artifactId>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>org.springframework.boot</groupId>
+-            <artifactId>spring-boot-starter-data-jpa</artifactId>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>ru.practicum</groupId>
+-            <artifactId>common</artifactId>
+-            <version>${project.version}</version>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>org.postgresql</groupId>
+-            <artifactId>postgresql</artifactId>
+-            <scope>runtime</scope>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>org.springframework.boot</groupId>
+-            <artifactId>spring-boot-starter-actuator</artifactId>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>org.projectlombok</groupId>
+-            <artifactId>lombok</artifactId>
+-            <optional>true</optional>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>org.springframework.boot</groupId>
+-            <artifactId>spring-boot-starter-validation</artifactId>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>org.mapstruct</groupId>
+-            <artifactId>mapstruct</artifactId>
+-            <version>1.6.3</version>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>org.springframework.cloud</groupId>
+-            <artifactId>spring-cloud-starter-netflix-eureka-client</artifactId>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>org.springframework.cloud</groupId>
+-            <artifactId>spring-cloud-starter-loadbalancer</artifactId>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>org.springframework.cloud</groupId>
+-            <artifactId>spring-cloud-starter-config</artifactId>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>org.springframework.boot</groupId>
+-            <artifactId>spring-boot-starter-test</artifactId>
+-            <scope>test</scope>
+-        </dependency>
+-
+-        <dependency>
+-            <groupId>com.h2database</groupId>
+-            <artifactId>h2</artifactId>
+-            <scope>test</scope>
+-        </dependency>
+-    </dependencies>
+-
+-    <build>
+-        <plugins>
+-            <plugin>
+-                <groupId>org.apache.maven.plugins</groupId>
+-                <artifactId>maven-compiler-plugin</artifactId>
+-                <version>3.13.0</version>
+-                <configuration>
+-                    <annotationProcessorPaths>
+-                        <path>
+-                            <groupId>org.projectlombok</groupId>
+-                            <artifactId>lombok</artifactId>
+-                            <version>1.18.32</version>
+-                        </path>
+-                        <path>
+-                            <groupId>org.projectlombok</groupId>
+-                            <artifactId>lombok-mapstruct-binding</artifactId>
+-                            <version>0.2.0</version>
+-                        </path>
+-                        <path>
+-                            <groupId>org.mapstruct</groupId>
+-                            <artifactId>mapstruct-processor</artifactId>
+-                            <version>1.6.3</version>
+-                        </path>
+-                    </annotationProcessorPaths>
+-                </configuration>
+-            </plugin>
+-            <plugin>
+-                <groupId>org.springframework.boot</groupId>
+-                <artifactId>spring-boot-maven-plugin</artifactId>
+-            </plugin>
+-        </plugins>
+-    </build>
+-
+-</project>
+\ No newline at end of file
+diff --git a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/StatisticsServerApplication.java b/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/StatisticsServerApplication.java
+deleted file mode 100644
+index 40d04f25ceb761a1732e835762c079f8e00f7eb2..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/StatisticsServerApplication.java
++++ /dev/null
+@@ -1,18 +0,0 @@
+-package ru.yandex.practicum.statistics.server;
+-
+-import org.springframework.boot.SpringApplication;
+-import org.springframework.boot.autoconfigure.SpringBootApplication;
+-import org.springframework.boot.autoconfigure.domain.EntityScan;
+-
+-@SpringBootApplication(scanBasePackages = "ru.yandex.practicum")
+-@EntityScan(basePackages = {
+-        "ru.yandex.practicum.statistics.server.model",
+-        "ru.yandex.practicum.common",
+-        "ru.yandex.practicum.dto",
+-        "ru.yandex.practicum.statistics.client"
+-})
+-public class StatisticsServerApplication {
+-    public static void main(String[] args) {
+-        SpringApplication.run(StatisticsServerApplication.class);
+-    }
+-}
+diff --git a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/controller/StatsController.java b/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/controller/StatsController.java
+deleted file mode 100644
+index 266763108fa50f837bd17345791dee6e0f2b30ef..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/controller/StatsController.java
++++ /dev/null
+@@ -1,51 +0,0 @@
+-package ru.yandex.practicum.statistics.server.controller;
+-
+-import lombok.RequiredArgsConstructor;
+-import lombok.extern.slf4j.Slf4j;
+-import org.springframework.format.annotation.DateTimeFormat;
+-import org.springframework.web.bind.annotation.RequestBody;
+-import org.springframework.web.bind.annotation.RequestParam;
+-import org.springframework.web.bind.annotation.RestController;
+-import ru.yandex.practicum.common.exception.BadRequestException;
+-import ru.yandex.practicum.dto.EndpointHit;
+-import ru.yandex.practicum.dto.ViewStats;
+-import ru.yandex.practicum.statistics.server.controller.api.StatsControllerApi;
+-import ru.yandex.practicum.statistics.server.model.HitEntity;
+-import ru.yandex.practicum.statistics.server.service.StatsService;
+-
+-import java.time.LocalDateTime;
+-import java.util.Collection;
+-import java.util.List;
+-
+-import static ru.yandex.practicum.common.config.JacksonConfig.DATE_TIME_FORMAT;
+-
+-@RestController
+-@RequiredArgsConstructor
+-@Slf4j
+-public class StatsController implements StatsControllerApi {
+-    private final StatsService service;
+-
+-    @Override
+-    public Collection<ViewStats> getAll(@RequestParam(required = true) @DateTimeFormat(pattern = DATE_TIME_FORMAT) LocalDateTime start,
+-                                        @RequestParam(required = true) @DateTimeFormat(pattern = DATE_TIME_FORMAT) LocalDateTime end,
+-                                        @RequestParam(required = false) List<String> uris,
+-                                        @RequestParam(defaultValue = "false") boolean unique) {
+-        log.info("GET /stats REQUEST: start= {} end= {} uris_count= {} unique= {}",
+-                start, end, uris != null ? uris.size() : 0, unique);
+-
+-        if (start.isAfter(end)) {
+-            throw new BadRequestException("Start date must be before or equal to end date");
+-        }
+-
+-        List<ViewStats> stats = service.getStats(start, end, uris, unique);
+-        log.info("GET /stats RESPONSE: stats_size= {}", stats.size());
+-        return stats;
+-    }
+-
+-    @Override
+-    public void post(@RequestBody EndpointHit endpointHit) {
+-        log.info("POST /hit REQUEST: endpointHit= {}", endpointHit);
+-        HitEntity hit = service.save(endpointHit);
+-        log.info("POST / hit RESPONSE: hit= {}", hit);
+-    }
+-}
+diff --git a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/controller/api/StatsControllerApi.java b/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/controller/api/StatsControllerApi.java
+deleted file mode 100644
+index f2f78f1589b02eff6b8ddc5e27401d171696fd15..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/controller/api/StatsControllerApi.java
++++ /dev/null
+@@ -1,45 +0,0 @@
+-package ru.yandex.practicum.statistics.server.controller.api;
+-
+-import org.springframework.format.annotation.DateTimeFormat;
+-import org.springframework.http.HttpStatus;
+-import org.springframework.web.bind.annotation.*;
+-import ru.yandex.practicum.dto.EndpointHit;
+-import ru.yandex.practicum.dto.ViewStats;
+-
+-import java.time.LocalDateTime;
+-import java.util.Collection;
+-import java.util.List;
+-
+-import static ru.yandex.practicum.common.config.JacksonConfig.DATE_TIME_FORMAT;
+-
+-/**
+- * API для работы со статистикой.
+- * Предоставляет методы для получения статистики просмотров и записи хитов.
+- */
+-public interface StatsControllerApi {
+-
+-    /**
+-     * Получение статистики просмотров за указанный период с фильтрацией по URI.
+-     *
+-     * @param start  начальная дата и время периода (обязательный)
+-     * @param end    конечная дата и время периода (обязательный)
+-     * @param uris   список URI для фильтрации (опционально)
+-     * @param unique флаг подсчета уникальных IP-адресов
+-     * @return список статистики просмотров
+-     */
+-    @GetMapping("/stats")
+-    Collection<ViewStats> getAll(
+-            @RequestParam(required = true) @DateTimeFormat(pattern = DATE_TIME_FORMAT) LocalDateTime start,
+-            @RequestParam(required = true) @DateTimeFormat(pattern = DATE_TIME_FORMAT) LocalDateTime end,
+-            @RequestParam(required = false) List<String> uris,
+-            @RequestParam(defaultValue = "false") boolean unique);
+-
+-    /**
+-     * Запись нового хита (запроса) в статистику.
+-     *
+-     * @param endpointHit данные хита
+-     */
+-    @PostMapping("/hit")
+-    @ResponseStatus(HttpStatus.CREATED)
+-    void post(@RequestBody EndpointHit endpointHit);
+-}
+\ No newline at end of file
+diff --git a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/exception/BadRequestException.java b/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/exception/BadRequestException.java
+deleted file mode 100644
+index 4041c3920d8044f1392036c2df11a250b06c7cdb..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/exception/BadRequestException.java
++++ /dev/null
+@@ -1,7 +0,0 @@
+-package ru.yandex.practicum.statistics.server.exception;
+-
+-public class BadRequestException extends RuntimeException {
+-    public BadRequestException(String message) {
+-        super(message);
+-    }
+-}
+diff --git a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/exception/NotFoundException.java b/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/exception/NotFoundException.java
+deleted file mode 100644
+index 9f7b2cf75fadd92da30f5e2409de58b45d8db83d..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/exception/NotFoundException.java
++++ /dev/null
+@@ -1,7 +0,0 @@
+-package ru.yandex.practicum.statistics.server.exception;
+-
+-public class NotFoundException extends RuntimeException {
+-    public NotFoundException(String message) {
+-        super(message);
+-    }
+-}
+diff --git a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/exception/ValidationException.java b/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/exception/ValidationException.java
+deleted file mode 100644
+index 0d2595d43fda8ed557e76064034dc0322b1d5760..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/exception/ValidationException.java
++++ /dev/null
+@@ -1,7 +0,0 @@
+-package ru.yandex.practicum.statistics.server.exception;
+-
+-public class ValidationException extends RuntimeException {
+-    public ValidationException(String message) {
+-        super(message);
+-    }
+-}
+diff --git a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/mapper/HitEntityMapper.java b/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/mapper/HitEntityMapper.java
+deleted file mode 100644
+index 9140a68f29b24de1d1ec9741712e9da17e95c766..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/mapper/HitEntityMapper.java
++++ /dev/null
+@@ -1,12 +0,0 @@
+-package ru.yandex.practicum.statistics.server.mapper;
+-
+-import org.mapstruct.Mapper;
+-import org.mapstruct.NullValuePropertyMappingStrategy;
+-import ru.yandex.practicum.dto.EndpointHit;
+-import ru.yandex.practicum.statistics.server.model.HitEntity;
+-
+-@Mapper(componentModel = "spring",
+-        nullValuePropertyMappingStrategy = NullValuePropertyMappingStrategy.IGNORE)
+-public interface HitEntityMapper {
+-    HitEntity toEntity(EndpointHit endpointHit);
+-}
+diff --git a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/model/HitEntity.java b/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/model/HitEntity.java
+deleted file mode 100644
+index ed226f718b33965e124edf83d01d3be3a3360804..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/model/HitEntity.java
++++ /dev/null
+@@ -1,49 +0,0 @@
+-package ru.yandex.practicum.statistics.server.model;
+-
+-import jakarta.persistence.*;
+-import lombok.AllArgsConstructor;
+-import lombok.Data;
+-import lombok.NoArgsConstructor;
+-import lombok.ToString;
+-
+-import java.time.LocalDateTime;
+-
+-/**
+- * Сущность для хранения информации о запросе (хите) в сервисе статистики.
+- * Содержит данные о сервисе, URI, IP-адресе и временной метке запроса.
+- */
+-@NoArgsConstructor
+-@AllArgsConstructor
+-@Entity
+-@Data
+-@ToString
+-public class HitEntity {
+-
+-    @Id
+-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+-    private Long id;
+-
+-    /**
+-     * Название сервиса, отправившего запрос.
+-     */
+-    @Column(nullable = false)
+-    private String app;
+-
+-    /**
+-     * URI запрошенного эндпоинта.
+-     */
+-    @Column(nullable = false)
+-    private String uri;
+-
+-    /**
+-     * IP-адрес клиента, отправившего запрос.
+-     */
+-    @Column(nullable = false)
+-    private String ip;
+-
+-    /**
+-     * Временная метка запроса.
+-     */
+-    @Column(nullable = false)
+-    private LocalDateTime timestamp;
+-}
+\ No newline at end of file
+diff --git a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/repository/StatsRepository.java b/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/repository/StatsRepository.java
+deleted file mode 100644
+index bd3443f2e204157f727ad9a726cd4141b32c255d..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/repository/StatsRepository.java
++++ /dev/null
+@@ -1,58 +0,0 @@
+-package ru.yandex.practicum.statistics.server.repository;
+-
+-import org.springframework.data.jpa.repository.JpaRepository;
+-import org.springframework.data.jpa.repository.Query;
+-import org.springframework.data.repository.query.Param;
+-import org.springframework.stereotype.Repository;
+-import ru.yandex.practicum.dto.ViewStats;
+-import ru.yandex.practicum.statistics.server.model.HitEntity;
+-
+-import java.time.LocalDateTime;
+-import java.util.List;
+-
+-/**
+- * Репозиторий для работы с сущностью HitEntity.
+- * Предоставляет методы для получения статистики с группировкой по приложению и URI.
+- */
+-@Repository
+-public interface StatsRepository extends JpaRepository<HitEntity, Long> {
+-
+-    /**
+-     * Получение статистики просмотров за период с фильтрацией по URI.
+-     * Подсчитывает общее количество хитов для каждого URI.
+-     *
+-     * @param start начальная дата и время периода
+-     * @param end   конечная дата и время периода
+-     * @param uris  список URI для фильтрации (опционально)
+-     * @return список статистики просмотров, отсортированный по убыванию количества хитов
+-     */
+-    @Query("SELECT new ru.yandex.practicum.dto.ViewStats(h.app, h.uri, COUNT(h.ip)) " +
+-            "FROM HitEntity h " +
+-            "WHERE h.timestamp BETWEEN :start AND :end " +
+-            "AND ( :uris IS NULL OR h.uri IN :uris ) " +
+-            "GROUP BY h.app, h.uri " +
+-            "ORDER BY COUNT(h.ip) DESC")
+-    List<ViewStats> findStats(@Param("start") LocalDateTime start,
+-                              @Param("end") LocalDateTime end,
+-                              @Param("uris") List<String> uris);
+-
+-    /**
+-     * Получение статистики просмотров за период с подсчетом уникальных IP-адресов.
+-     * Каждый уникальный IP считается один раз для каждого URI.
+-     *
+-     * @param start начальная дата и время периода
+-     * @param end   конечная дата и время периода
+-     * @param uris  список URI для фильтрации (опционально)
+-     * @return список статистики просмотров с уникальными IP,
+-     * отсортированный по убыванию количества уникальных IP
+-     */
+-    @Query("SELECT new ru.yandex.practicum.dto.ViewStats(h.app, h.uri, COUNT(DISTINCT h.ip)) " +
+-            "FROM HitEntity h " +
+-            "WHERE h.timestamp BETWEEN :start AND :end " +
+-            "AND ( :uris IS NULL OR h.uri IN :uris ) " +
+-            "GROUP BY h.app, h.uri " +
+-            "ORDER BY COUNT(DISTINCT h.ip) DESC")
+-    List<ViewStats> findStatsUnique(@Param("start") LocalDateTime start,
+-                                    @Param("end") LocalDateTime end,
+-                                    @Param("uris") List<String> uris);
+-}
+\ No newline at end of file
+diff --git a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/service/StatsService.java b/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/service/StatsService.java
+deleted file mode 100644
+index 208a7343613af66f78d4dd248c34fd7b7e7f40f1..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/service/StatsService.java
++++ /dev/null
+@@ -1,34 +0,0 @@
+-package ru.yandex.practicum.statistics.server.service;
+-
+-import ru.yandex.practicum.dto.EndpointHit;
+-import ru.yandex.practicum.dto.ViewStats;
+-import ru.yandex.practicum.statistics.server.model.HitEntity;
+-
+-import java.time.LocalDateTime;
+-import java.util.List;
+-
+-/**
+- * Сервис для работы со статистикой.
+- * Предоставляет методы для сохранения хитов и получения статистики просмотров.
+- */
+-public interface StatsService {
+-
+-    /**
+-     * Сохранение нового хита в базе данных.
+-     *
+-     * @param endpointHit данные хита
+-     * @return сохраненная сущность HitEntity
+-     */
+-    HitEntity save(EndpointHit endpointHit);
+-
+-    /**
+-     * Получение статистики просмотров за указанный период с фильтрацией по URI.
+-     *
+-     * @param start  начальная дата и время периода
+-     * @param end    конечная дата и время периода
+-     * @param uris   список URI для фильтрации (опционально)
+-     * @param unique флаг подсчета уникальных IP-адресов
+-     * @return список статистики просмотров
+-     */
+-    List<ViewStats> getStats(LocalDateTime start, LocalDateTime end, List<String> uris, boolean unique);
+-}
+\ No newline at end of file
+diff --git a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/service/StatsServiceImpl.java b/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/service/StatsServiceImpl.java
+deleted file mode 100644
+index c24deceecb00b5075f9933802ec63d0014603018..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/src/main/java/ru/yandex/practicum/statistics/server/service/StatsServiceImpl.java
++++ /dev/null
+@@ -1,33 +0,0 @@
+-package ru.yandex.practicum.statistics.server.service;
+-
+-import lombok.RequiredArgsConstructor;
+-import org.springframework.stereotype.Service;
+-import ru.yandex.practicum.dto.EndpointHit;
+-import ru.yandex.practicum.dto.ViewStats;
+-import ru.yandex.practicum.statistics.server.mapper.HitEntityMapper;
+-import ru.yandex.practicum.statistics.server.model.HitEntity;
+-import ru.yandex.practicum.statistics.server.repository.StatsRepository;
+-
+-import java.time.LocalDateTime;
+-import java.util.List;
+-
+-@Service
+-@RequiredArgsConstructor
+-public class StatsServiceImpl implements StatsService {
+-
+-    private final StatsRepository repository;
+-    private final HitEntityMapper mapper;
+-
+-    @Override
+-    public HitEntity save(EndpointHit endpointHit) {
+-        HitEntity hit = mapper.toEntity(endpointHit);
+-        HitEntity saveHit = repository.save(hit);
+-        return saveHit;
+-    }
+-
+-    @Override
+-    public List<ViewStats> getStats(LocalDateTime start, LocalDateTime end, List<String> uris, boolean unique) {
+-        return unique ? repository.findStatsUnique(start, end, uris) :
+-                repository.findStats(start, end, uris);
+-    }
+-}
+diff --git a/statistics-service/statistics-service-server/src/main/resources/application.yml b/statistics-service/statistics-service-server/src/main/resources/application.yml
+deleted file mode 100644
+index 15bf1f89020dbb68bedb1864243aca83ece94209..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/src/main/resources/application.yml
++++ /dev/null
+@@ -1,11 +0,0 @@
+-spring:
+-  application:
+-    name: stats-server
+-  config:
+-    import: "optional:configserver:"
+-  cloud:
+-    config:
+-      fail-fast: true
+-      discovery:
+-        enabled: true
+-        service-id: config-server
+\ No newline at end of file
+diff --git a/statistics-service/statistics-service-server/src/test/java/ru/yandex/practicum/statistics/server/controller/StatsControllerTest.java b/statistics-service/statistics-service-server/src/test/java/ru/yandex/practicum/statistics/server/controller/StatsControllerTest.java
+deleted file mode 100644
+index a1f3475aeb9eea32b0a89ec82cd9f01c049fb5fe..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/src/test/java/ru/yandex/practicum/statistics/server/controller/StatsControllerTest.java
++++ /dev/null
+@@ -1,75 +0,0 @@
+-package ru.yandex.practicum.statistics.server.controller;
+-
+-import com.fasterxml.jackson.databind.ObjectMapper;
+-import org.junit.jupiter.api.Test;
+-import org.springframework.beans.factory.annotation.Autowired;
+-import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+-import org.springframework.http.MediaType;
+-import org.springframework.test.context.bean.override.mockito.MockitoBean;
+-import org.springframework.test.web.servlet.MockMvc;
+-import ru.yandex.practicum.dto.EndpointHit;
+-import ru.yandex.practicum.dto.ViewStats;
+-import ru.yandex.practicum.statistics.server.service.StatsService;
+-
+-import java.time.LocalDateTime;
+-import java.util.List;
+-
+-import static org.mockito.ArgumentMatchers.any;
+-import static org.mockito.ArgumentMatchers.anyBoolean;
+-import static org.mockito.Mockito.when;
+-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+-
+-@WebMvcTest(
+-        controllers = StatsController.class,
+-        properties = {
+-                "spring.cloud.config.enabled=false",
+-                "eureka.client.enabled=false"
+-        }
+-)
+-public class StatsControllerTest {
+-
+-    @Autowired
+-    private MockMvc mockMvc;
+-
+-    @MockitoBean
+-    private StatsService service;
+-
+-    @Autowired
+-    private ObjectMapper objectMapper;
+-
+-    @Test
+-    void postHit_shouldReturn201() throws Exception {
+-        EndpointHit hit = new EndpointHit();
+-        hit.setApp("test");
+-        hit.setUri("/test");
+-        hit.setIp("1.1.1.1");
+-        hit.setTimestamp(LocalDateTime.now());
+-
+-        mockMvc.perform(post("/hit")
+-                        .contentType(MediaType.APPLICATION_JSON)
+-                        .content(objectMapper.writeValueAsString(hit)))
+-                .andExpect(status().isCreated());
+-    }
+-
+-    @Test
+-    void getStats_shouldReturnStatsList() throws Exception {
+-        List<ViewStats> expected = List.of(
+-                new ViewStats("app1", "/uri1", 5L)
+-        );
+-
+-        when(service.getStats(any(), any(), any(), anyBoolean())).thenReturn(expected);
+-
+-        mockMvc.perform(get("/stats")
+-                        .param("start", "2025-01-01 10:00:00")
+-                        .param("end", "2025-01-01 12:00:00")
+-                        .param("uris", "/uri1")
+-                        .param("unique", "false"))
+-                .andExpect(status().isOk())
+-                .andExpect(jsonPath("$.size()").value(1))
+-                .andExpect(jsonPath("$[0].app").value("app1"));
+-
+-    }
+-}
+diff --git a/statistics-service/statistics-service-server/src/test/java/ru/yandex/practicum/statistics/server/repository/StatsRepositoryTest.java b/statistics-service/statistics-service-server/src/test/java/ru/yandex/practicum/statistics/server/repository/StatsRepositoryTest.java
+deleted file mode 100644
+index 4772de6fdb6c74dbc52170f1d81e13319e647e64..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/src/test/java/ru/yandex/practicum/statistics/server/repository/StatsRepositoryTest.java
++++ /dev/null
+@@ -1,83 +0,0 @@
+-package ru.yandex.practicum.statistics.server.repository;
+-
+-import org.junit.jupiter.api.BeforeEach;
+-import org.junit.jupiter.api.Test;
+-import org.springframework.beans.factory.annotation.Autowired;
+-import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+-import org.springframework.test.context.ActiveProfiles;
+-import ru.yandex.practicum.dto.ViewStats;
+-import ru.yandex.practicum.statistics.server.model.HitEntity;
+-
+-import java.time.LocalDateTime;
+-import java.util.List;
+-
+-import static org.junit.jupiter.api.Assertions.assertEquals;
+-
+-@DataJpaTest(properties = {
+-        "spring.cloud.config.enabled=false",
+-        "eureka.client.enabled=false"
+-})
+-@ActiveProfiles("test")
+-public class StatsRepositoryTest {
+-
+-    @Autowired
+-    private StatsRepository repository;
+-
+-    private HitEntity hit1;
+-    private HitEntity hit2;
+-
+-    @BeforeEach
+-    void setUp() {
+-        hit1 = new HitEntity();
+-        hit1.setApp("app1");
+-        hit1.setUri("/test");
+-        hit1.setIp("1.1.1.1");
+-        hit1.setTimestamp(LocalDateTime.of(2025, 1, 1, 10, 0));
+-
+-        hit2 = new HitEntity();
+-        hit2.setApp("app1");
+-        hit2.setUri("/test");
+-        hit2.setIp("2.2.2.2");
+-        hit2.setTimestamp(LocalDateTime.of(2025, 1, 1, 11, 0));
+-
+-        repository.save(hit1);
+-        repository.save(hit2);
+-    }
+-
+-    @Test
+-    void findStats_shouldCountAllHits() {
+-        List<ViewStats> result = repository.findStats(
+-                LocalDateTime.of(2025, 1, 1, 9, 0),
+-                LocalDateTime.of(2025, 1, 1, 12, 0),
+-                null
+-        );
+-
+-        assertEquals(1, result.size());
+-        assertEquals("app1", result.getFirst().getApp());
+-        assertEquals("/test", result.getFirst().getUri());
+-        assertEquals(2, result.getFirst().getHits());
+-    }
+-
+-    @Test
+-    void findStatsUnique_shouldCountDistinctIps() {
+-        List<ViewStats> result = repository.findStatsUnique(
+-                LocalDateTime.of(2025, 1, 1, 9, 0),
+-                LocalDateTime.of(2025, 1, 1, 12, 0),
+-                null
+-        );
+-
+-        assertEquals(1, result.size());
+-        assertEquals(2, result.getFirst().getHits());
+-    }
+-
+-    @Test
+-    void findStats_withUrisFilter_shouldFilterByUris() {
+-        List<ViewStats> result = repository.findStatsUnique(
+-                LocalDateTime.of(2025, 1, 1, 9, 0),
+-                LocalDateTime.of(2025, 1, 1, 12, 0),
+-                List.of("/uri")
+-        );
+-
+-        assertEquals(0, result.size());
+-    }
+-}
+diff --git a/statistics-service/statistics-service-server/src/test/java/ru/yandex/practicum/statistics/server/service/StatsServiceImplTest.java b/statistics-service/statistics-service-server/src/test/java/ru/yandex/practicum/statistics/server/service/StatsServiceImplTest.java
+deleted file mode 100644
+index 042f9c9198c64395fbba340f215dc62497caf67c..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/src/test/java/ru/yandex/practicum/statistics/server/service/StatsServiceImplTest.java
++++ /dev/null
+@@ -1,96 +0,0 @@
+-package ru.yandex.practicum.statistics.server.service;
+-
+-import org.junit.jupiter.api.Test;
+-import org.junit.jupiter.api.extension.ExtendWith;
+-import org.mockito.InjectMocks;
+-import org.mockito.Mock;
+-import org.mockito.junit.jupiter.MockitoExtension;
+-import ru.yandex.practicum.dto.EndpointHit;
+-import ru.yandex.practicum.dto.ViewStats;
+-import ru.yandex.practicum.statistics.server.mapper.HitEntityMapper;
+-import ru.yandex.practicum.statistics.server.model.HitEntity;
+-import ru.yandex.practicum.statistics.server.repository.StatsRepository;
+-
+-import java.time.LocalDateTime;
+-import java.util.List;
+-
+-import static org.junit.jupiter.api.Assertions.assertEquals;
+-import static org.junit.jupiter.api.Assertions.assertNotNull;
+-import static org.mockito.Mockito.*;
+-
+-@ExtendWith(MockitoExtension.class)
+-public class StatsServiceImplTest {
+-
+-    @Mock
+-    private StatsRepository repository;
+-
+-    @Mock
+-    private HitEntityMapper mapper;
+-
+-    @InjectMocks
+-    private StatsServiceImpl service;
+-
+-    @Test
+-    void save_ShouldMapAndSaveHit() {
+-        EndpointHit dto = new EndpointHit();
+-        dto.setApp("test-app");
+-        dto.setUri("/test");
+-        dto.setIp("127.0.0.1");
+-        dto.setTimestamp(LocalDateTime.now());
+-
+-        HitEntity entity = new HitEntity();
+-        entity.setId(1L);
+-        entity.setApp(dto.getApp());
+-        entity.setUri(dto.getUri());
+-        entity.setIp(dto.getIp());
+-        entity.setTimestamp(dto.getTimestamp());
+-
+-        when(mapper.toEntity(dto)).thenReturn(entity);
+-        when(repository.save(entity)).thenReturn(entity);
+-
+-        HitEntity result = service.save(dto);
+-
+-        assertNotNull(result);
+-        assertEquals(1L, result.getId());
+-        assertEquals("test-app", result.getApp());
+-
+-        verify(mapper, times(1)).toEntity(dto);
+-        verify(repository, times(1)).save(entity);
+-    }
+-
+-    @Test
+-    void getStats_shouldCallUniqueMethodWhenTrue() {
+-        LocalDateTime start = LocalDateTime.now().minusDays(1);
+-        LocalDateTime end = LocalDateTime.now();
+-        List<String> uris = List.of("/test");
+-        List<ViewStats> expectedStats = List.of(new ViewStats("test-app", "/test", 5L));
+-
+-        when(repository.findStatsUnique(start, end, uris)).thenReturn(expectedStats);
+-
+-        List<ViewStats> result = service.getStats(start, end, uris, true);
+-
+-        assertEquals(1, result.size());
+-        assertEquals("test-app", result.getFirst().getApp());
+-
+-        verify(repository, times(1)).findStatsUnique(start, end, uris);
+-        verify(repository, never()).findStats(start, end, uris);
+-    }
+-
+-    @Test
+-    void getStats_shouldCallNormalMethodWhenFalse() {
+-        LocalDateTime start = LocalDateTime.now().minusDays(1);
+-        LocalDateTime end = LocalDateTime.now();
+-        List<String> uris = List.of("/test");
+-        List<ViewStats> expectedStats = List.of(new ViewStats("test-app", "/test", 5L));
+-
+-        when(repository.findStats(start, end, uris)).thenReturn(expectedStats);
+-
+-        List<ViewStats> result = service.getStats(start, end, uris, false);
+-
+-        assertEquals(1, result.size());
+-        assertEquals("test-app", result.getFirst().getApp());
+-
+-        verify(repository, times(1)).findStats(start, end, uris);
+-        verify(repository, never()).findStatsUnique(start, end, uris);
+-    }
+-}
+diff --git a/statistics-service/statistics-service-server/src/test/resources/application.properties b/statistics-service/statistics-service-server/src/test/resources/application.properties
+deleted file mode 100644
+index 427755274b2b7668199361bb998f0a39dfaebd10..0000000000000000000000000000000000000000
+--- a/statistics-service/statistics-service-server/src/test/resources/application.properties
++++ /dev/null
+@@ -1,7 +0,0 @@
+-spring.datasource.url=jdbc:h2:mem:testdb
+-spring.satasource.driverClassName=org.h2.Driver
+-spring.datasource.username=sa
+-spring.datasource.password=
+-spring.jpa.database-platform=org.hibernate.dialect.H2Dialect
+-spring.jpa.hibernate.ddl-auto=create
+-spring.jpa.show-sql=true
+\ No newline at end of file

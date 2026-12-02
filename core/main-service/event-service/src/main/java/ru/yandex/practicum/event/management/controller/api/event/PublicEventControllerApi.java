@@ -1,9 +1,8 @@
 package ru.yandex.practicum.event.management.controller.api.event;
 
 import org.springframework.format.annotation.DateTimeFormat;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
 import ru.yandex.practicum.common.dto.EventFullDto;
 import ru.yandex.practicum.common.dto.EventShortDto;
 
@@ -20,6 +19,7 @@ import static ru.yandex.practicum.common.config.JacksonConfig.DATE_TIME_FORMAT;
  * @see EventShortDto
  */
 public interface PublicEventControllerApi {
+    String USER_ID_HEADER = "X-EWM-USER-ID";
 
     /**
      * Получение списка опубликованных событий с фильтрацией и пагинацией.
@@ -30,10 +30,10 @@ public interface PublicEventControllerApi {
      * @param rangeStart    дата и время начала диапазона (опционально)
      * @param rangeEnd      дата и время окончания диапазона (опционально)
      * @param onlyAvailable фильтр для показа только событий с неисчерпанным лимитом запросов
-     * @param sort          вариант сортировки: EVENT_DATE или VIEWS (опционально)
+     * @param sort          вариант сортировки: EVENT_DATE или RATING (опционально)
      * @param from          начальная позиция для пагинации
      * @param size          размер страницы
-     * @return список кратких DTO событий с просмотрами и заявками
+     * @return список кратких DTO событий с рейтингом и заявками
      */
     @GetMapping
     List<EventShortDto> getEvents(
@@ -51,10 +51,18 @@ public interface PublicEventControllerApi {
      * Получение полной информации об опубликованном событии по идентификатору.
      *
      * @param id идентификатор события
+     * @param userId идентификатор посетителя
      * @return полная информация о событии
      */
     @GetMapping("/{id}")
-    EventFullDto getEvent(@PathVariable Long id);
+    EventFullDto getEvent(@PathVariable Long id, @RequestHeader(name = USER_ID_HEADER, required = false) Long userId);
 
-    
+    @GetMapping("/recommendations")
+    List<EventShortDto> getRecommendations(
+            @RequestHeader(name = USER_ID_HEADER, required = false) Long userId,
+            @RequestParam(defaultValue = "10") int maxResults);
+
+    @PutMapping("/{eventId}/like")
+    ResponseEntity<Void> like(@PathVariable Long eventId,
+                              @RequestHeader(name = USER_ID_HEADER, required = false) Long userId);
 }
