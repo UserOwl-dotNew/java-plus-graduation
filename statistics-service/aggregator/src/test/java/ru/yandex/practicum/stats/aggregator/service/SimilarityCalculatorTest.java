@@ -19,18 +19,22 @@ class SimilarityCalculatorTest {
     private final List<EventSimilarityAvro> updates = new ArrayList<>();
 
     @Test
-    void updatesSimilarityWhenOnlyDenominatorChanges() {
+    void usesNewTotalOnNextPublishedUpdateWhenOnlyDenominatorChanges() {
         calculator.process(action(1, 200, ActionTypeAvro.VIEW), updates::addAll);
         calculator.process(action(1, 100, ActionTypeAvro.VIEW), updates::addAll);
         calculator.process(action(2, 100, ActionTypeAvro.REGISTER), updates::addAll);
         calculator.process(action(2, 100, ActionTypeAvro.VIEW), updates::addAll);
 
-        assertEquals(2, updates.size());
+        assertEquals(1, updates.size());
         assertEquals(1.0, updates.getFirst().getScore(), 1e-10);
+
+        calculator.process(action(1, 200, ActionTypeAvro.LIKE), updates::addAll);
+
+        assertEquals(2, updates.size());
         EventSimilarityAvro latest = updates.getLast();
         assertEquals(100L, latest.getEventA());
         assertEquals(200L, latest.getEventB());
-        assertEquals(1.0 / Math.sqrt(3), latest.getScore(), 1e-10);
+        assertEquals(4.0 / Math.sqrt(120), latest.getScore(), 1e-10);
         assertEquals(TIMESTAMP, latest.getTimestamp());
     }
 
