@@ -3,12 +3,16 @@ package ru.yandex.practicum.event.management.compilations.mapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import ru.yandex.practicum.common.dto.CompilationDto;
+import ru.yandex.practicum.common.dto.EventShortDto;
+import ru.yandex.practicum.common.dto.UserShortDto;
 import ru.yandex.practicum.common.entity.Compilation;
 import ru.yandex.practicum.common.entity.Event;
 import ru.yandex.practicum.event.management.compilations.dto.NewCompilationDto;
 import ru.yandex.practicum.event.management.events.mapper.EventMapper;
+import ru.yandex.practicum.event.management.events.service.EventInitiators;
 
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -42,10 +46,15 @@ public class CompilationMapper {
      * @param compilation сущность подборки
      * @return DTO подборки с преобразованными событиями
      */
-    public CompilationDto toDto(Compilation compilation) {
+    public CompilationDto toDto(Compilation compilation, Map<Long, Double> ratings, Map<Long, UserShortDto> initiators) {
         return new CompilationDto(
                 compilation.getEvents().stream()
-                        .map(eventMapper::toShortDto)
+                        .map(event -> {
+                            EventShortDto dto = eventMapper.toShortDto(event);
+                            dto.setRating(ratings.getOrDefault(event.getId(), 0.0));
+                            dto.setInitiator(EventInitiators.display(event.getInitiatorId(), initiators));
+                            return dto;
+                        })
                         .collect(Collectors.toCollection(LinkedHashSet::new)),
                 compilation.getId(),
                 compilation.getPinned(),

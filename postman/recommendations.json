@@ -1,0 +1,733 @@
+{
+  "info": {
+    "name": "Explore With Me — рекомендации",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080"
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "if (!pm.collectionVariables.get(\"nonce\") || pm.info.requestName === \"Создать организатора\") {",
+          "    pm.collectionVariables.set(\"nonce\", Date.now().toString(36) + \"-\" + Math.random().toString(36).slice(2, 7));",
+          "    pm.collectionVariables.set(\"eventDate\", new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 19).replace(\"T\", \" \"));",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "Создать организатора",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/admin/users",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"name\": \"Создать организатора\", \"email\": \"ownerId-{{nonce}}@example.com\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+              "if (pm.response.code === 201) pm.collectionVariables.set(\"ownerId\", pm.response.json().id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Создать первого зрителя",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/admin/users",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"name\": \"Создать первого зрителя\", \"email\": \"viewerId-{{nonce}}@example.com\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+              "if (pm.response.code === 201) pm.collectionVariables.set(\"viewerId\", pm.response.json().id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Создать участника",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/admin/users",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"name\": \"Создать участника\", \"email\": \"attendeeId-{{nonce}}@example.com\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+              "if (pm.response.code === 201) pm.collectionVariables.set(\"attendeeId\", pm.response.json().id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Создать категорию",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/admin/categories",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"name\":\"Категория {{nonce}}\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+              "if (pm.response.code === 201) pm.collectionVariables.set(\"categoryId\", pm.response.json().id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Создать событие A",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/users/{{ownerId}}/events",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Проверка рекомендаций A {{nonce}}\",\n  \"annotation\": \"Тестовое событие {{nonce}} для проверки расчёта рекомендаций и рейтинга\",\n  \"description\": \"Это событие создаётся локальной коллекцией Postman, чтобы проверить публикацию, просмотры, регистрацию на мероприятие, лайки и итоговый рейтинг.\",\n  \"category\": {{categoryId}},\n  \"eventDate\": \"{{eventDate}}\",\n  \"location\": {\"lat\": 55.75, \"lon\": 37.62},\n  \"paid\": false,\n  \"participantLimit\": 2,\n  \"requestModeration\": true\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+              "if (pm.response.code === 201) pm.collectionVariables.set(\"eventA\", pm.response.json().id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Опубликовать A",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/admin/events/{{eventA}}",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"stateAction\":\"PUBLISH_EVENT\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Создать событие B",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/users/{{ownerId}}/events",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Проверка рекомендаций B {{nonce}}\",\n  \"annotation\": \"Тестовое событие {{nonce}} для проверки расчёта рекомендаций и рейтинга\",\n  \"description\": \"Это событие создаётся локальной коллекцией Postman, чтобы проверить публикацию, просмотры, регистрацию на мероприятие, лайки и итоговый рейтинг.\",\n  \"category\": {{categoryId}},\n  \"eventDate\": \"{{eventDate}}\",\n  \"location\": {\"lat\": 55.75, \"lon\": 37.62},\n  \"paid\": false,\n  \"participantLimit\": 2,\n  \"requestModeration\": true\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+              "if (pm.response.code === 201) pm.collectionVariables.set(\"eventB\", pm.response.json().id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Опубликовать B",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/admin/events/{{eventB}}",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"stateAction\":\"PUBLISH_EVENT\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Карточка без заголовка",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/events/{{eventA}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Несуществующее событие",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-EWM-USER-ID",
+            "value": "{{viewerId}}"
+          }
+        ],
+        "url": "{{baseUrl}}/events/9223372036854775807"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 404\", () => pm.response.to.have.status(404));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Лайк до просмотра",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "X-EWM-USER-ID",
+            "value": "{{attendeeId}}"
+          }
+        ],
+        "url": "{{baseUrl}}/events/{{eventB}}/like"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Первый зритель открывает A",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-EWM-USER-ID",
+            "value": "{{viewerId}}"
+          }
+        ],
+        "url": "{{baseUrl}}/events/{{eventA}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Первый зритель открывает B",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-EWM-USER-ID",
+            "value": "{{viewerId}}"
+          }
+        ],
+        "url": "{{baseUrl}}/events/{{eventB}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Участник отправляет заявку на A",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{baseUrl}}/users/{{attendeeId}}/requests?eventId={{eventA}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+              "pm.test(\"Заявка ожидает модерации\", () => pm.expect(pm.response.json().status).to.equal(\"PENDING\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Повторная заявка на A",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{baseUrl}}/users/{{attendeeId}}/requests?eventId={{eventA}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 409\", () => pm.response.to.have.status(409));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Дождаться рейтингов 1.2 и 0.4",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/events?text={{nonce}}&sort=RATING"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const target = pm.variables.replaceIn(\"{{baseUrl}}/events?text={{nonce}}&sort=RATING\");",
+              "const deadline = Date.now() + 12000;",
+              "function check(error, response) {",
+              "    let data;",
+              "    if (!error && response.code === 200) {",
+              "        try { data = response.json(); } catch (ignored) { data = null; }",
+              "        if (Array.isArray(data) && (data.length === 2 && data[0].id === Number(pm.collectionVariables.get(\"eventA\")) && Math.abs(data[0].rating - 1.2) < 0.000001 && data[1].id === Number(pm.collectionVariables.get(\"eventB\")) && Math.abs(data[1].rating - 0.4) < 0.000001)) {",
+              "            pm.test(\"Заявка учитывается один раз, порядок A, B\", () => pm.expect(true).to.equal(true));",
+              "            return;",
+              "        }",
+              "    }",
+              "    if (Date.now() >= deadline) {",
+              "        pm.test(\"Заявка учитывается один раз, порядок A, B\", () => {",
+              "            pm.expect.fail(\"Ожидаемое состояние не появилось. Последний ответ: \" + JSON.stringify(data || null));",
+              "        });",
+              "        return;",
+              "    }",
+              "    setTimeout(() => pm.sendRequest({url: target, header: {}}, check), 300);",
+              "}",
+              "check(null, pm.response);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Дождаться рекомендации B",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-EWM-USER-ID",
+            "value": "{{attendeeId}}"
+          }
+        ],
+        "url": "{{baseUrl}}/events/recommendations"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const target = pm.variables.replaceIn(\"{{baseUrl}}/events/recommendations\");",
+              "const deadline = Date.now() + 12000;",
+              "function check(error, response) {",
+              "    let data;",
+              "    if (!error && response.code === 200) {",
+              "        try { data = response.json(); } catch (ignored) { data = null; }",
+              "        if (Array.isArray(data) && (data.some(e => e.id === Number(pm.collectionVariables.get(\"eventB\"))) && !data.some(e => e.id === Number(pm.collectionVariables.get(\"eventA\"))))) {",
+              "            pm.test(\"B рекомендовано, A исключено\", () => pm.expect(true).to.equal(true));",
+              "            return;",
+              "        }",
+              "    }",
+              "    if (Date.now() >= deadline) {",
+              "        pm.test(\"B рекомендовано, A исключено\", () => {",
+              "            pm.expect.fail(\"Ожидаемое состояние не появилось. Последний ответ: \" + JSON.stringify(data || null));",
+              "        });",
+              "        return;",
+              "    }",
+              "    setTimeout(() => pm.sendRequest({url: target, header: {\"X-EWM-USER-ID\":pm.collectionVariables.get(\"attendeeId\")}}, check), 300);",
+              "}",
+              "check(null, pm.response);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Участник открывает B",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-EWM-USER-ID",
+            "value": "{{attendeeId}}"
+          }
+        ],
+        "url": "{{baseUrl}}/events/{{eventB}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Лайк после просмотра",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "X-EWM-USER-ID",
+            "value": "{{attendeeId}}"
+          }
+        ],
+        "url": "{{baseUrl}}/events/{{eventB}}/like"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Повторный просмотр B",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-EWM-USER-ID",
+            "value": "{{attendeeId}}"
+          }
+        ],
+        "url": "{{baseUrl}}/events/{{eventB}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Повторный лайк",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "X-EWM-USER-ID",
+            "value": "{{attendeeId}}"
+          }
+        ],
+        "url": "{{baseUrl}}/events/{{eventB}}/like"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Дождаться рейтинга 1.4",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/events?text={{nonce}}&sort=RATING"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const target = pm.variables.replaceIn(\"{{baseUrl}}/events?text={{nonce}}&sort=RATING\");",
+              "const deadline = Date.now() + 12000;",
+              "function check(error, response) {",
+              "    let data;",
+              "    if (!error && response.code === 200) {",
+              "        try { data = response.json(); } catch (ignored) { data = null; }",
+              "        if (Array.isArray(data) && (data.length === 2 && data[0].id === Number(pm.collectionVariables.get(\"eventB\")) && Math.abs(data[0].rating - 1.4) < 0.000001 && data[1].id === Number(pm.collectionVariables.get(\"eventA\")))) {",
+              "            pm.test(\"Лайк учитывается один раз, порядок B, A\", () => pm.expect(true).to.equal(true));",
+              "            return;",
+              "        }",
+              "    }",
+              "    if (Date.now() >= deadline) {",
+              "        pm.test(\"Лайк учитывается один раз, порядок B, A\", () => {",
+              "            pm.expect.fail(\"Ожидаемое состояние не появилось. Последний ответ: \" + JSON.stringify(data || null));",
+              "        });",
+              "        return;",
+              "    }",
+              "    setTimeout(() => pm.sendRequest({url: target, header: {}}, check), 300);",
+              "}",
+              "check(null, pm.response);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Дождаться исключения B из рекомендаций",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-EWM-USER-ID",
+            "value": "{{attendeeId}}"
+          }
+        ],
+        "url": "{{baseUrl}}/events/recommendations"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const target = pm.variables.replaceIn(\"{{baseUrl}}/events/recommendations\");",
+              "const deadline = Date.now() + 12000;",
+              "function check(error, response) {",
+              "    let data;",
+              "    if (!error && response.code === 200) {",
+              "        try { data = response.json(); } catch (ignored) { data = null; }",
+              "        if (Array.isArray(data) && (!data.some(e => e.id === Number(pm.collectionVariables.get(\"eventB\"))) && !data.some(e => e.id === Number(pm.collectionVariables.get(\"eventA\"))))) {",
+              "            pm.test(\"Оба просмотренных или зарегистрированных события исключены\", () => pm.expect(true).to.equal(true));",
+              "            return;",
+              "        }",
+              "    }",
+              "    if (Date.now() >= deadline) {",
+              "        pm.test(\"Оба просмотренных или зарегистрированных события исключены\", () => {",
+              "            pm.expect.fail(\"Ожидаемое состояние не появилось. Последний ответ: \" + JSON.stringify(data || null));",
+              "        });",
+              "        return;",
+              "    }",
+              "    setTimeout(() => pm.sendRequest({url: target, header: {\"X-EWM-USER-ID\":pm.collectionVariables.get(\"attendeeId\")}}, check), 300);",
+              "}",
+              "check(null, pm.response);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Старый /stats снят с Gateway",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/stats"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 404\", () => pm.response.to.have.status(404));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

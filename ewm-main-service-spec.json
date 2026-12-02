@@ -1135,7 +1135,7 @@
             }
           },
           {
-            "description": "Вариант сортировки: по дате события или по количеству просмотров",
+            "description": "По дате события или по рейтингу. VIEWS принимается как совместимый псевдоним RATING.",
             "in": "query",
             "name": "sort",
             "required": false,
@@ -1143,6 +1143,7 @@
               "type": "string",
               "enum": [
                 "EVENT_DATE",
+                "RATING",
                 "VIEWS"
               ]
             }
@@ -1221,6 +1222,17 @@
             "schema": {
               "type": "integer",
               "format": "int64"
+            }
+          },
+          {
+            "name": "X-EWM-USER-ID",
+            "in": "header",
+            "required": true,
+            "description": "Положительный идентификатор пользователя",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
             }
           }
         ],
@@ -1983,6 +1995,142 @@
           "Private: Запросы на участие"
         ]
       }
+    },
+    "/events/recommendations": {
+      "get": {
+        "tags": [
+          "Public: События"
+        ],
+        "summary": "Получить рекомендованные события",
+        "operationId": "getRecommendations",
+        "parameters": [
+          {
+            "name": "X-EWM-USER-ID",
+            "in": "header",
+            "required": true,
+            "description": "Положительный идентификатор пользователя",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "maxResults",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 10
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EventShortDto"
+                  }
+                }
+              }
+            },
+            "description": "События найдены"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "BAD_REQUEST",
+                  "reason": "Incorrectly made request.",
+                  "message": "Failed to convert value of type java.lang.String to required type int; nested exception is java.lang.NumberFormatException: For input string: ad",
+                  "timestamp": "2022-09-07 09:10:50"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Запрос составлен некорректно"
+          },
+          "503": {
+            "description": "Сервис рекомендаций временно недоступен"
+          }
+        }
+      }
+    },
+    "/events/{eventId}/like": {
+      "put": {
+        "tags": [
+          "Public: События"
+        ],
+        "summary": "Поставить лайк ранее просмотренному событию",
+        "operationId": "likeEvent",
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "X-EWM-USER-ID",
+            "in": "header",
+            "required": true,
+            "description": "Положительный идентификатор пользователя",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Действие принято"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "BAD_REQUEST",
+                  "reason": "Incorrectly made request.",
+                  "message": "Failed to convert value of type java.lang.String to required type int; nested exception is java.lang.NumberFormatException: For input string: ad",
+                  "timestamp": "2022-09-07 09:10:50"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Запрос составлен некорректно"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "NOT_FOUND",
+                  "reason": "The required object was not found.",
+                  "message": "Event with id=13 was not found",
+                  "timestamp": "2022-09-07 09:10:50"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Событие не найдено или недоступно"
+          },
+          "503": {
+            "description": "Сервис записи действий временно недоступен"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2144,7 +2292,7 @@
                 },
                 "paid": true,
                 "title": "Знаменитое шоу 'Летающая кукуруза'",
-                "views": 999
+                "rating": 1.4
               },
               {
                 "annotation": "За почти три десятилетия группа 'Java Core' закрепились на сцене как группа, объединяющая поколения.",
@@ -2161,7 +2309,7 @@
                 },
                 "paid": true,
                 "title": "Концерт рок-группы 'Java Core'",
-                "views": 991
+                "rating": 1.4
               }
             ],
             "items": {
@@ -2278,11 +2426,12 @@
             "description": "Заголовок",
             "example": "Знаменитое шоу 'Летающая кукуруза'"
           },
-          "views": {
-            "type": "integer",
-            "description": "Количество просмотрев события",
-            "format": "int64",
-            "example": 999
+          "rating": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0,
+            "description": "Суммарный вес взаимодействий с событием",
+            "example": 1.4
           }
         }
       },
@@ -2382,11 +2531,12 @@
             "description": "Заголовок",
             "example": "Знаменитое шоу 'Летающая кукуруза'"
           },
-          "views": {
-            "type": "integer",
-            "description": "Количество просмотрев события",
-            "format": "int64",
-            "example": 999
+          "rating": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0,
+            "description": "Суммарный вес взаимодействий с событием",
+            "example": 1.4
           }
         },
         "description": "Краткая информация о событии",
@@ -2406,7 +2556,7 @@
             },
             "paid": true,
             "title": "Знаменитое шоу 'Летающая кукуруза'",
-            "views": 999
+            "rating": 1.4
           },
           {
             "annotation": "За почти три десятилетия группа 'Java Core' закрепились на сцене как группа, объединяющая поколения.",
@@ -2423,7 +2573,7 @@
             },
             "paid": true,
             "title": "Концерт рок-группы 'Java Core'",
-            "views": 991
+            "rating": 1.4
           }
         ]
       },

@@ -51,44 +51,6 @@ services:
       SPRING_CLOUD_CONFIG_DISCOVERY_SERVICE_ID: "config-server"
       eureka.instance.prefer-ip-address: "true"
 
-  stats-db:
-    image: postgres:16.1
-    container_name: stats-db
-    environment:
-      POSTGRES_DB: ewm-stats
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-    ports:
-      - "5432:5432"
-    volumes:
-      - stats-db-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  stats-server:
-    build: ./statistics-service/statistics-service-server
-    container_name: stats-server
-    depends_on:
-      stats-db:
-        condition: service_healthy
-      eureka-server:
-        condition: service_healthy
-      config-server:
-        condition: service_healthy
-    restart: on-failure
-    environment:
-      SPRING_DATASOURCE_URL: "jdbc:postgresql://stats-db:5432/ewm-stats"
-      SPRING_DATASOURCE_USERNAME: postgres
-      SPRING_DATASOURCE_PASSWORD: postgres
-      SPRING_APPLICATION_NAME: "stats-server"
-      SPRING_CLOUD_CONFIG_NAME: "stats-server"
-      eureka.client.serviceUrl.defaultZone: "http://eureka-server:8761/eureka/"
-      eureka.instance.prefer-ip-address: "true"
-      SPRING_JPA_HIBERNATE_DDL_AUTO: update
-
   ewm-db:
     image: postgres:16.1
     environment:
@@ -337,8 +299,84 @@ services:
       timeout: 5s
       retries: 5
 
+  collector:
+    build: ./statistics-service/collector
+    container_name: collector
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      kafka-init-topics:
+        condition: service_completed_successfully
+    restart: on-failure
+    environment:
+      SERVER_PORT: "8083"
+      EUREKA_DEFAULT_ZONE: "http://eureka-server:8761/eureka/"
+      eureka.client.serviceUrl.defaultZone: "http://eureka-server:8761/eureka/"
+      eureka.instance.prefer-ip-address: "true"
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8083/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  aggregator:
+    build: ./statistics-service/aggregator
+    container_name: aggregator
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      kafka-init-topics:
+        condition: service_completed_successfully
+    restart: on-failure
+    environment:
+      SERVER_PORT: "8084"
+      EUREKA_DEFAULT_ZONE: "http://eureka-server:8761/eureka/"
+      eureka.client.serviceUrl.defaultZone: "http://eureka-server:8761/eureka/"
+      eureka.instance.prefer-ip-address: "true"
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8084/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  analyzer:
+    build: ./statistics-service/analyzer
+    container_name: analyzer
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      kafka-init-topics:
+        condition: service_completed_successfully
+      analyzer-db:
+        condition: service_healthy
+    restart: on-failure
+    environment:
+      SERVER_PORT: "8085"
+      EUREKA_DEFAULT_ZONE: "http://eureka-server:8761/eureka/"
+      eureka.client.serviceUrl.defaultZone: "http://eureka-server:8761/eureka/"
+      eureka.instance.prefer-ip-address: "true"
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
+      SPRING_DATASOURCE_URL: "jdbc:postgresql://analyzer-db:5432/ewm_analyzer"
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: postgres
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8085/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
 volumes:
-  stats-db-data:
   ewm-db-data:
   ewm-user-data:
   ewm-comment-data:

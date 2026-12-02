@@ -19,9 +19,7 @@ import ru.yandex.practicum.common.exception.BadRequestException;
 import ru.yandex.practicum.common.exception.ConflictException;
 import ru.yandex.practicum.common.exception.NotFoundException;
 import ru.yandex.practicum.common.openfeign.ParticipationRequestFeignClient;
-import ru.yandex.practicum.common.openfeign.StatisticsClient;
 import ru.yandex.practicum.common.openfeign.UserFeignClient;
-import ru.yandex.practicum.dto.EndpointHit;
 import ru.yandex.practicum.event.management.categories.repository.CategoryRepository;
 import ru.yandex.practicum.event.management.events.dto.NewEventDto;
 import ru.yandex.practicum.event.management.events.dto.UpdateEventAdminRequest;
@@ -29,6 +27,9 @@ import ru.yandex.practicum.event.management.events.dto.UpdateEventUserRequest;
 import ru.yandex.practicum.event.management.events.mapper.EventMapper;
 import ru.yandex.practicum.event.management.events.repository.EventRepository;
 import ru.yandex.practicum.event.management.events.repository.EventRepositoryCustom;
+import ru.yandex.practicum.event.management.events.repository.EventViewRepository;
+import ru.yandex.practicum.statistics.client.controller.AnalyzerClient;
+import ru.yandex.practicum.statistics.client.controller.CollectorClient;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -52,7 +53,19 @@ public class EventServiceImplTest {
     private EventMapper eventMapper;
 
     @Mock
-    private StatisticsClient statsClient;
+    private CollectorClient collector;
+
+    @Mock
+    private AnalyzerClient analyzer;
+
+    @Mock
+    private EventRatings eventRatings;
+
+    @Mock
+    private EventInitiators eventInitiators;
+
+    @Mock
+    private EventViewRepository eventViews;
 
     @InjectMocks
     private EventServiceImpl eventService;
@@ -139,7 +152,7 @@ public class EventServiceImplTest {
                 .participantLimit(10)
                 .requestModeration(true)
                 .confirmedRequests(0L)
-                .views(0L)
+                .rating(0.0)
                 .build();
 
         updateRequest = UpdateEventAdminRequest.builder()
@@ -163,7 +176,6 @@ public class EventServiceImplTest {
 
         when(eventMapper.toFullDto(event))
                 .thenReturn(eventFullDto);
-        when(userClient.getEntity(anyLong())).thenReturn(UserDto.builder().id(1L).build());
 
         List<EventFullDto> result = eventService.getAdminEvents(
                 null, null, null, null,
@@ -187,7 +199,6 @@ public class EventServiceImplTest {
 
         when(eventMapper.toFullDto(event))
                 .thenReturn(eventFullDto);
-        when(userClient.getEntity(anyLong())).thenReturn(UserDto.builder().id(1L).build());
 
         List<EventFullDto> result = eventService.getAdminEvents(
                 List.of(1L, 2L),
@@ -673,15 +684,14 @@ public class EventServiceImplTest {
 
         when(eventRepository.findById(eventId)).thenReturn(Optional.of(event));
         when(eventMapper.toFullDto(event)).thenReturn(eventFullDto);
-        when(statsClient.getStats(anyString(), anyString(), anyString(), eq(true)))
-                .thenReturn(List.of());
         when(userClient.getEntity(anyLong())).thenReturn(UserDto.builder().id(1L).build());
 
-        EventFullDto result = eventService.getPublicEvent(eventId);
+        EventFullDto result = eventService.getPublicEvent(eventId, 2L);
 
         assertThat(result).isNotNull();
         assertThat(result.getId()).isEqualTo(1L);
-        verify(statsClient, times(1)).sendHit(any(EndpointHit.class));
+        verify(eventViews).recordView(2L, eventId);
+        verify(collector).sendView(2L, eventId);
     }
 
     @Test
@@ -691,11 +701,11 @@ public class EventServiceImplTest {
 
         when(eventRepository.findById(eventId)).thenReturn(Optional.of(event));
 
-        assertThatThrownBy(() -> eventService.getPublicEvent(eventId))
+        assertThatThrownBy(() -> eventService.getPublicEvent(eventId, 2L))
                 .isInstanceOf(NotFoundException.class)
                 .hasMessageContaining("Event with id 1 not found");
 
-        verify(statsClient, never()).sendHit(any(EndpointHit.class));
+        verifyNoInteractions(collector, eventViews);
     }
 
     @Test
@@ -704,9 +714,23 @@ public class EventServiceImplTest {
 
         when(eventRepository.findById(eventId)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> eventService.getPublicEvent(eventId))
+        assertThatThrownBy(() -> eventService.getPublicEvent(eventId, 2L))
                 .isInstanceOf(NotFoundException.class)
                 .hasMessageContaining("Event with id 999 was not found");
+    }
+
+    @Test
+    void likeRequiresAViewFromTheSameUser() {
+        event.setState(EventState.PUBLISHED);
+        when(eventRepository.findById(1L)).thenReturn(Optional.of(event));
+        doReturn(true).when(eventViews).hasViewed(2L, 1L);
+        doReturn(false).when(eventViews).hasViewed(3L, 1L);
+
+        assertThatThrownBy(() -> eventService.likeEvent(1L, 3L)).isInstanceOf(BadRequestException.class);
+        eventService.likeEvent(1L, 2L);
+
+        verify(collector, never()).sendLike(3L, 1L);
+        verify(collector).sendLike(2L, 1L);
     }
 
     private EventShortDto createEventShortDto(Event event) {
