@@ -15,21 +15,21 @@ import java.util.concurrent.CompletableFuture;
 
 @Component
 public class UserActionPublisher {
-    private final KafkaTemplate<String, byte[]> kafkaTemplate;
+    private final KafkaTemplate<Long, byte[]> kafkaTemplate;
     private final String topic;
 
-    public UserActionPublisher(KafkaTemplate<String, byte[]> kafkaTemplate,
+    public UserActionPublisher(KafkaTemplate<Long, byte[]> kafkaTemplate,
                                @Value("${recommendations.kafka.topics.user-actions}") String topic) {
         this.kafkaTemplate = kafkaTemplate;
         this.topic = topic;
     }
 
-    public CompletableFuture<SendResult<String, byte[]>> publish(UserActionAvro action) throws IOException {
+    public CompletableFuture<SendResult<Long, byte[]>> publish(UserActionAvro action) throws IOException {
         try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
             BinaryEncoder encoder = EncoderFactory.get().binaryEncoder(output, null);
-            new SpecificDatumWriter<UserActionAvro>(UserActionAvro.class).write(action, encoder);
+            new SpecificDatumWriter<>(UserActionAvro.class).write(action, encoder);
             encoder.flush();
-            return kafkaTemplate.send(topic, Long.toString(action.getUserId()), output.toByteArray());
+            return kafkaTemplate.send(topic, action.getUserId(), output.toByteArray());
         }
     }
 }
