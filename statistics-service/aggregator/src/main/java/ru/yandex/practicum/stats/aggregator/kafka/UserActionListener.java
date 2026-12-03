@@ -51,7 +51,7 @@ public class UserActionListener implements ConsumerSeekAware {
     }
 
     @KafkaListener(topics = "${recommendations.kafka.topics.user-actions}")
-    public void onAction(ConsumerRecord<String, byte[]> record) {
+    public void onAction(ConsumerRecord<byte[], byte[]> record) {
         if (record.value() == null) {
             return;
         }

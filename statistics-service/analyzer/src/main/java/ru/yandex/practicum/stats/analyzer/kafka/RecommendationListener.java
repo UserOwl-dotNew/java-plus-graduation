@@ -25,7 +25,7 @@ public class RecommendationListener {
     }
 
     @KafkaListener(topics = "${recommendations.kafka.topics.user-actions}")
-    public void onAction(ConsumerRecord<String, byte[]> record) {
+    public void onAction(ConsumerRecord<byte[], byte[]> record) {
         if (record.value() == null) {
             return;
         }
@@ -37,7 +37,7 @@ public class RecommendationListener {
     }
 
     @KafkaListener(topics = "${recommendations.kafka.topics.events-similarity}")
-    public void onSimilarity(ConsumerRecord<String, byte[]> record) {
+    public void onSimilarity(ConsumerRecord<byte[], byte[]> record) {
         if (record.value() == null) {
             return;
         }
@@ -50,7 +50,7 @@ public class RecommendationListener {
         repository.saveSimilarity(similarity, sourceOffset(record), record.offset());
     }
 
-    private Long sourceOffset(ConsumerRecord<String, byte[]> record) {
+    private Long sourceOffset(ConsumerRecord<byte[], byte[]> record) {
         Header header = record.headers().lastHeader(SOURCE_OFFSET_HEADER);
         if (header == null) {
             return null;

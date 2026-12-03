@@ -1,6 +1,7 @@
 package ru.yandex.practicum.event.management.controller.event;
 
 import io.grpc.StatusRuntimeException;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -67,8 +68,8 @@ public class PublicEventController implements PublicEventControllerApi {
     }
 
     @ExceptionHandler(StatusRuntimeException.class)
-    public ResponseEntity<Void> handleGrpcFailure(StatusRuntimeException exception) {
-        log.warn("Recommendation service request failed: {}", exception.getStatus());
+    public ResponseEntity<Void> handleGrpcFailure(StatusRuntimeException exception, HttpServletRequest request) {
+        log.warn("gRPC call failed for {} {}: {}", request.getMethod(), request.getRequestURI(), exception.getStatus());
         HttpStatus status = EventRatings.isUnavailable(exception)
                 ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.BAD_GATEWAY;
         return ResponseEntity.status(status).build();
