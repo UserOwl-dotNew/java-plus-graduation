@@ -75,9 +75,9 @@ public class EventFullDto {
     private Long confirmedRequests;
 
     /**
-     * Количество просмотров.
+     * Рейтинг.
      */
-    private Long views;
+    private double rating;
 
     /**
      * Дата и время проведения события.

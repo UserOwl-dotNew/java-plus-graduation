@@ -10,7 +10,6 @@ import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import ru.yandex.practicum.common.dto.UserDto;
-import ru.yandex.practicum.common.openfeign.StatisticsClient;
 import ru.yandex.practicum.user.administration.controller.user.AdminUserController;
 import ru.yandex.practicum.user.administration.users.dto.NewUserRequest;
 import ru.yandex.practicum.user.administration.users.repository.UserRepository;
@@ -42,9 +41,6 @@ class AdminUserControllerTest {
 
     @MockitoBean
     private UserService userService;
-
-    @MockitoBean
-    private StatisticsClient statsClient;
 
     @MockitoBean
     private UserRepository userRepository;

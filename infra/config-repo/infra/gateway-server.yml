@@ -23,10 +23,6 @@ spring:
               uri: lb://user-service
               predicates:
                 - Path=/admin/users/**
-            - id: stats-server
-              uri: lb://stats-server
-              predicates:
-                - Path=/hit,/stats
           discovery:
             locator:
               enabled: true

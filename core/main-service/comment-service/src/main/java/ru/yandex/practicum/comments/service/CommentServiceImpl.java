@@ -1,6 +1,7 @@
 package ru.yandex.practicum.comments.service;
 
 import feign.FeignException;
+import feign.RetryableException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.PageRequest;
@@ -22,6 +23,9 @@ import ru.yandex.practicum.common.openfeign.UserFeignClient;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -54,7 +58,9 @@ public class CommentServiceImpl implements CommentService {
         Comment savedComment = commentRepository.save(comment);
 
         log.debug("Комментарий создан с id={}", savedComment.getId());
-        return commentMapper.toDto(savedComment);
+        CommentDto result = commentMapper.toDto(savedComment);
+        result.setAuthor(new UserShortDto(userId, author.getName()));
+        return result;
     }
 
     @Override
@@ -88,7 +94,7 @@ public class CommentServiceImpl implements CommentService {
 
         Comment updatedComment = commentRepository.save(comment);
 
-        return commentMapper.toDto(updatedComment);
+        return toDtoWithAuthor(updatedComment, loadAuthors(List.of(updatedComment)));
     }
 
     @Override
@@ -139,11 +145,13 @@ public class CommentServiceImpl implements CommentService {
             pageable = PageRequest.of(from / size, size, Sort.by("createdAt").ascending());
         }
 
-        return commentMapper.toDtoList(
-                commentRepository
-                        .findByEventIdAndDeletedFalse(eventId, pageable)
-                        .getContent()
-        );
+        List<Comment> comments = commentRepository.findByEventIdAndDeletedFalse(eventId, pageable).getContent();
+        List<CommentDto> result = commentMapper.toDtoList(comments);
+        Map<Long, UserDto> authors = loadAuthors(comments);
+        for (int index = 0; index < comments.size(); index++) {
+            setAuthor(result.get(index), comments.get(index).getAuthorId(), authors);
+        }
+        return result;
     }
 
     @Override
@@ -162,7 +170,7 @@ public class CommentServiceImpl implements CommentService {
                             + " не найдено"
             );
         }
-        return commentMapper.toDto(comment);
+        return toDtoWithAuthor(comment, loadAuthors(List.of(comment)));
     }
 
     @Override
@@ -181,10 +189,9 @@ public class CommentServiceImpl implements CommentService {
             pageable = PageRequest.of(from / size, size, Sort.by("createdAt").ascending());
         }
 
-        return commentRepository
-                .findAllByAuthorId(userId, pageable)
-                .map(commentMapper::toDto)
-                .getContent();
+        List<Comment> comments = commentRepository.findAllByAuthorId(userId, pageable).getContent();
+        Map<Long, UserDto> authors = loadAuthors(comments);
+        return comments.stream().map(comment -> toDtoWithAuthor(comment, authors)).toList();
     }
 
     @Override
@@ -213,10 +220,37 @@ public class CommentServiceImpl implements CommentService {
             pageable = PageRequest.of(from / size, size, Sort.by("createdAt").ascending());
         }
 
-        return commentRepository
-                .findAllByEventId(eventId, pageable)
-                .map(commentMapper::toDto)
-                .getContent();
+        List<Comment> comments = commentRepository.findAllByEventId(eventId, pageable).getContent();
+        Map<Long, UserDto> authors = loadAuthors(comments);
+        return comments.stream().map(comment -> toDtoWithAuthor(comment, authors)).toList();
+    }
+
+    private CommentDto toDtoWithAuthor(Comment comment, Map<Long, UserDto> authors) {
+        CommentDto result = commentMapper.toDto(comment);
+        setAuthor(result, comment.getAuthorId(), authors);
+        return result;
+    }
+
+    private void setAuthor(CommentDto dto, Long authorId, Map<Long, UserDto> authors) {
+        UserDto author = authors.get(authorId);
+        if (author != null) {
+            dto.setAuthor(new UserShortDto(authorId, author.getName()));
+        } else if (dto.getAuthor() == null) {
+            dto.setAuthor(new UserShortDto(authorId, "Имя недоступно"));
+        }
+    }
+
+    private Map<Long, UserDto> loadAuthors(List<Comment> comments) {
+        List<Long> ids = comments.stream().map(Comment::getAuthorId).distinct().toList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            return userClient.getByIds(ids).stream().collect(Collectors.toMap(UserDto::getId, Function.identity()));
+        } catch (RetryableException | FeignException.FeignServerException exception) {
+            log.warn("Could not load comment authors: {}", exception.getMessage());
+            return Map.of();
+        }
     }
 
     private EventFullDto getEventOrThrow(Long eventId) {

@@ -93,7 +93,7 @@ public interface EventService {
     /**
      * Получение опубликованных событий с возможностью фильтрации.
      * Поиск по тексту выполняется без учета регистра.
-     * Информация о каждом событии включает просмотры и подтвержденные заявки.
+     * Информация о каждом событии включает рейтинг и подтвержденные заявки.
      *
      * @param text          текст для поиска в аннотации и описании (опционально)
      * @param categories    список идентификаторов категорий (опционально)
@@ -101,7 +101,7 @@ public interface EventService {
      * @param rangeStart    дата и время начала диапазона (опционально)
      * @param rangeEnd      дата и время окончания диапазона (опционально)
      * @param onlyAvailable только события с неисчерпанным лимитом запросов
-     * @param sort          вариант сортировки: EVENT_DATE или VIEWS
+     * @param sort          вариант сортировки: EVENT_DATE или RATING
      * @param from          начальная позиция для пагинации
      * @param size          размер страницы
      * @return список событий с краткой информацией
@@ -113,12 +113,17 @@ public interface EventService {
 
     /**
      * Получение подробной информации об опубликованном событии.
-     * Информация включает просмотры и подтвержденные запросы.
+     * Информация включает рейтинг и подтвержденные запросы.
      *
      * @param eventId идентификатор события
+     * @param userId идентификатор посетителя
      * @return полная информация о событии
      */
-    EventFullDto getPublicEvent(Long eventId);
+    EventFullDto getPublicEvent(Long eventId, long userId);
+
+    List<EventShortDto> getRecommendations(long userId, int maxResults);
+
+    void likeEvent(Long eventId, long userId);
 
     /**
      * Получение JPA-сущности события по идентификатору для внутренних вызовов.

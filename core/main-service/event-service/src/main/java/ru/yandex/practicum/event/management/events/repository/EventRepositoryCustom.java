@@ -75,11 +75,13 @@ public class EventRepositoryCustom {
             query.where(predicates.toArray(new Predicate[0]));
         }
 
-        query.orderBy(cb.asc(root.get("id")));
+        query.orderBy(cb.asc(root.get("eventDate")), cb.asc(root.get("id")));
 
         TypedQuery<Event> typedQuery = entityManager.createQuery(query);
-        typedQuery.setFirstResult((int) pageable.getOffset());
-        typedQuery.setMaxResults(pageable.getPageSize());
+        if (pageable.isPaged()) {
+            typedQuery.setFirstResult(Math.toIntExact(pageable.getOffset()));
+            typedQuery.setMaxResults(pageable.getPageSize());
+        }
 
         List<Event> events = typedQuery.getResultList();
 

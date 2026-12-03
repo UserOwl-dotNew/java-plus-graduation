@@ -51,44 +51,6 @@ services:
       SPRING_CLOUD_CONFIG_DISCOVERY_SERVICE_ID: "config-server"
       eureka.instance.prefer-ip-address: "true"
 
-  stats-db:
-    image: postgres:16.1
-    container_name: stats-db
-    environment:
-      POSTGRES_DB: ewm-stats
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-    ports:
-      - "5432:5432"
-    volumes:
-      - stats-db-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  stats-server:
-    build: ./statistics-service/statistics-service-server
-    container_name: stats-server
-    depends_on:
-      stats-db:
-        condition: service_healthy
-      eureka-server:
-        condition: service_healthy
-      config-server:
-        condition: service_healthy
-    restart: on-failure
-    environment:
-      SPRING_DATASOURCE_URL: "jdbc:postgresql://stats-db:5432/ewm-stats"
-      SPRING_DATASOURCE_USERNAME: postgres
-      SPRING_DATASOURCE_PASSWORD: postgres
-      SPRING_APPLICATION_NAME: "stats-server"
-      SPRING_CLOUD_CONFIG_NAME: "stats-server"
-      eureka.client.serviceUrl.defaultZone: "http://eureka-server:8761/eureka/"
-      eureka.instance.prefer-ip-address: "true"
-      SPRING_JPA_HIBERNATE_DDL_AUTO: update
-
   ewm-db:
     image: postgres:16.1
     environment:
@@ -279,10 +241,146 @@ services:
       retries: 5
       start_period: 60s
 
+  kafka:
+    image: confluentinc/cp-kafka:7.7.1
+    hostname: kafka
+    ports:
+      - "127.0.0.1:9092:9092"
+    environment:
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:29093"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT"
+      KAFKA_LISTENERS: "INTERNAL://0.0.0.0:29092,HOST://0.0.0.0:9092,CONTROLLER://0.0.0.0:29093"
+      KAFKA_ADVERTISED_LISTENERS: "INTERNAL://kafka:29092,HOST://localhost:9092"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "INTERNAL"
+      KAFKA_LOG_DIRS: "/var/lib/kafka/data"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "kafka-topics", "--bootstrap-server", "kafka:29092", "--list"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+
+  kafka-init-topics:
+    image: confluentinc/cp-kafka:7.7.1
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists \
+          --topic stats.user-actions.v1 --partitions 1 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists \
+          --topic stats.events-similarity.v1 --partitions 1 --replication-factor 1
+
+  analyzer-db:
+    image: postgres:16.1
+    environment:
+      POSTGRES_DB: ewm_analyzer
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "127.0.0.1:5438:5432"
+    volumes:
+      - analyzer-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "ewm_analyzer"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  collector:
+    build: ./statistics-service/collector
+    container_name: collector
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      kafka-init-topics:
+        condition: service_completed_successfully
+    restart: on-failure
+    environment:
+      SERVER_PORT: "8083"
+      EUREKA_DEFAULT_ZONE: "http://eureka-server:8761/eureka/"
+      eureka.client.serviceUrl.defaultZone: "http://eureka-server:8761/eureka/"
+      eureka.instance.prefer-ip-address: "true"
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8083/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  aggregator:
+    build: ./statistics-service/aggregator
+    container_name: aggregator
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      kafka-init-topics:
+        condition: service_completed_successfully
+    restart: on-failure
+    environment:
+      SERVER_PORT: "8084"
+      EUREKA_DEFAULT_ZONE: "http://eureka-server:8761/eureka/"
+      eureka.client.serviceUrl.defaultZone: "http://eureka-server:8761/eureka/"
+      eureka.instance.prefer-ip-address: "true"
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8084/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  analyzer:
+    build: ./statistics-service/analyzer
+    container_name: analyzer
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      kafka-init-topics:
+        condition: service_completed_successfully
+      analyzer-db:
+        condition: service_healthy
+    restart: on-failure
+    environment:
+      SERVER_PORT: "8085"
+      EUREKA_DEFAULT_ZONE: "http://eureka-server:8761/eureka/"
+      eureka.client.serviceUrl.defaultZone: "http://eureka-server:8761/eureka/"
+      eureka.instance.prefer-ip-address: "true"
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
+      SPRING_DATASOURCE_URL: "jdbc:postgresql://analyzer-db:5432/ewm_analyzer"
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: postgres
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8085/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
 volumes:
-  stats-db-data:
   ewm-db-data:
   ewm-user-data:
   ewm-comment-data:
   ewm-event-data:
   ewm-request-data:
+  kafka-data:
+  analyzer-db-data:

@@ -1209,7 +1209,7 @@
 													"        const category = await api.addCategory(rnd.getCategory());\r",
 													"        event = await api.addEvent(user.id, rnd.getEvent(category.id));\r",
 													"        await pm.sendRequest({\r",
-													"            url : \"http://localhost:8080/admin/events/\" + event.id,\r",
+													"            url : pm.variables.get(\"baseUrl\") + \"/admin/events/\" + event.id,\r",
 													"            method : \"PATCH\",\r",
 													"            header: { \"Content-Type\": \"application/json\" },\r",
 													"            body: JSON.stringify({\r",
@@ -1361,7 +1361,7 @@
 													"    const rnd = new RandomUtils();\r",
 													"\r",
 													"    try {\r",
-													"        const user = await api.addUser(rnd.getUser());\r",
+													"        const user = await api.addUser(rnd.getUser());\r\n        pm.collectionVariables.set(\"viewerId\", user.id);",
 													"        const category = await api.addCategory(rnd.getCategory());\r",
 													"        let event = await api.addEvent(user.id, rnd.getEvent(category.id));\r",
 													"        pm.collectionVariables.set(\"eid\", event.id)\r",
@@ -1411,6 +1411,11 @@
 											{
 												"key": "Accept",
 												"value": "application/json"
+											},
+											{
+												"key": "X-EWM-USER-ID",
+												"value": "{{viewerId}}",
+												"type": "text"
 											}
 										],
 										"url": {
@@ -1458,7 +1463,7 @@
 													"        pm.request.addQueryParams([`users=` + user.id, 'categories=' + category.id]);\r",
 													"        pm.collectionVariables.set('response', event);\r",
 													"        await pm.sendRequest({\r",
-													"            url : \"http://localhost:8080/admin/events?users=\" + user.id +\"&states=PUBLISHED&categories=\" + category.id + \"&rangeStart=2022-01-06%2013%3A30%3A38&rangeEnd=2097-09-06%2013%3A30%3A38&from=0&size=1000\",\r",
+													"            url : pm.variables.get(\"baseUrl\") + \"/admin/events?users=\" + user.id +\"&states=PUBLISHED&categories=\" + category.id + \"&rangeStart=2022-01-06%2013%3A30%3A38&rangeEnd=2097-09-06%2013%3A30%3A38&from=0&size=1000\",\r",
 													"            method : \"GET\",\r",
 													"            header: { \"Content-Type\": \"application/json\" }\r",
 													"        }, (error, response) => {\r",
@@ -1503,7 +1508,7 @@
 													"const source = pm.collectionVariables.get('response');\r",
 													"const target = pm.response.json()[0];\r",
 													"\r",
-													"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, views, confirmedRequests, description, participantLimit, state, createdOn, publishedOn, location, requestModeration\", function () {\r",
+													"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, rating, confirmedRequests, description, participantLimit, state, createdOn, publishedOn, location, requestModeration\", function () {\r",
 													"pm.expect(target).to.have.property('id');\r",
 													"pm.expect(target).to.have.property('title');\r",
 													"pm.expect(target).to.have.property('annotation');\r",
@@ -1511,7 +1516,7 @@
 													"pm.expect(target).to.have.property('paid');\r",
 													"pm.expect(target).to.have.property('eventDate');\r",
 													"pm.expect(target).to.have.property('initiator');\r",
-													"pm.expect(target).to.have.property('views');\r",
+													"pm.expect(target).to.have.property('rating').that.is.a('number');\r",
 													"pm.expect(target).to.have.property('confirmedRequests');\r",
 													"pm.expect(target).to.have.property('description');\r",
 													"pm.expect(target).to.have.property('participantLimit');\r",
@@ -1713,119 +1718,6 @@
 											]
 										},
 										"description": "Обратите внимание: \n- это публичный эндпоинт, соответственно в выдаче должны быть только опубликованные события\n- текстовый поиск (по аннотации и подробному описанию) должен быть без учета регистра букв\n- если в запросе не указан диапазон дат [rangeStart-rangeEnd], то нужно выгружать события, которые произойдут позже текущей даты и времени\n- информация о каждом событии должна включать в себя количество просмотров и количество уже одобренных заявок на участие\n- информацию о том, что по этому эндпоинту был осуществлен и обработан запрос, нужно сохранить в сервисе статистики"
-									},
-									"response": []
-								},
-								{
-									"name": "Проверка работы поля views",
-									"event": [
-										{
-											"listen": "prerequest",
-											"script": {
-												"exec": [
-													"const main = async () => {\r",
-													"    const api = new API(pm);\r",
-													"    const rnd = new RandomUtils();\r",
-													"\r",
-													"    try {\r",
-													"        const user = await api.addUser(rnd.getUser());\r",
-													"        const category = await api.addCategory(rnd.getCategory());\r",
-													"        let event = await api.addEvent(user.id, rnd.getEvent(category.id));\r",
-													"        event = await api.publishEvent(event.id);\r",
-													"        await api.findEvent(event.id)\r",
-													"        await api.findEvent(event.id)\r",
-													"        pm.collectionVariables.set(\"eid\", event.id)\r",
-													"    } catch(err) {\r",
-													"        console.error(\"Ошибка при подготовке тестовых данных.\", err);\r",
-													"    }\r",
-													"};\r",
-													"\r",
-													"const interval = setInterval(() => {}, 1000);\r",
-													"\r",
-													"setTimeout(async () => \r",
-													"    {\r",
-													"        try {\r",
-													"            // выполняем наш скрипт\r",
-													"            await main();\r",
-													"        } catch (e) {\r",
-													"            console.error(e);\r",
-													"        } finally {\r",
-													"            clearInterval(interval);\r",
-													"        }\r",
-													"    },  \r",
-													"    100 \r",
-													");"
-												],
-												"type": "text/javascript"
-											}
-										},
-										{
-											"listen": "test",
-											"script": {
-												"exec": [
-													"pm.test(\"Ответ должен содержать код статуса 200 и данные в формате json\", function () {\r",
-													"    pm.response.to.be.ok;    \r",
-													"    pm.response.to.be.withBody;\r",
-													"    pm.response.to.be.json;\r",
-													"});\r",
-													"\r",
-													"\r",
-													"const target = pm.response.json();\r",
-													"\r",
-													"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, views, confirmedRequests, description, participantLimit, state, createdOn, publishedOn, location, requestModeration\", function () {\r",
-													"pm.expect(target).to.have.property('id');\r",
-													"pm.expect(target).to.have.property('title');\r",
-													"pm.expect(target).to.have.property('annotation');\r",
-													"pm.expect(target).to.have.property('category');\r",
-													"pm.expect(target).to.have.property('paid');\r",
-													"pm.expect(target).to.have.property('eventDate');\r",
-													"pm.expect(target).to.have.property('initiator');\r",
-													"pm.expect(target).to.have.property('views');\r",
-													"pm.expect(target).to.have.property('confirmedRequests');\r",
-													"pm.expect(target).to.have.property('description');\r",
-													"pm.expect(target).to.have.property('participantLimit');\r",
-													"pm.expect(target).to.have.property('state');\r",
-													"pm.expect(target).to.have.property('createdOn');\r",
-													"pm.expect(target).to.have.property('publishedOn');\r",
-													"pm.expect(target).to.have.property('location');\r",
-													"pm.expect(target).to.have.property('requestModeration');\r",
-													"});\r",
-													"\r",
-													"pm.test(\"Значение поля views должно увеличится на 1 после выполнения GET запроса с уникального IP к событию\", function () {\r",
-													"    pm.expect(target.views).equal(1);\r",
-													"    \r",
-													"});"
-												],
-												"type": "text/javascript"
-											}
-										}
-									],
-									"request": {
-										"method": "GET",
-										"header": [
-											{
-												"key": "Accept",
-												"value": "application/json"
-											}
-										],
-										"url": {
-											"raw": "{{baseUrl}}/events/:id",
-											"host": [
-												"{{baseUrl}}"
-											],
-											"path": [
-												"events",
-												":id"
-											],
-											"variable": [
-												{
-													"key": "id",
-													"value": "{{eid}}",
-													"description": "(Required) id события"
-												}
-											]
-										},
-										"description": "Обратите внимание:\n- событие должно быть опубликовано\n- информация о событии должна включать в себя количество просмотров и количество подтвержденных запросов\n- информацию о том, что по этому эндпоинту был осуществлен и обработан запрос, нужно сохранить в сервисе статистики"
 									},
 									"response": []
 								},
@@ -4935,7 +4827,7 @@
 													"            await api.addEvent(user.id, eventArr[i]);\r",
 													"        }\r",
 													"        await pm.sendRequest({\r",
-													"            url : \"http://localhost:8080/admin/events?from=0\",\r",
+													"            url : pm.variables.get(\"baseUrl\") + \"/admin/events?from=0\",\r",
 													"            method : \"GET\",\r",
 													"            header: { \"Content-Type\": \"application/json\" }\r",
 													"        }, (error, response) => {pm.collectionVariables.set('source', response.json())});\r",
@@ -5077,7 +4969,7 @@
 													"        pm.collectionVariables.set('responseArr', eventResponseArr)\r",
 													"        pm.collectionVariables.set(\"uid\", user.id)\r",
 													"        await pm.sendRequest({\r",
-													"            url : \"http://localhost:8080/users/\" + user.id + \"/events?from=0\",\r",
+													"            url : pm.variables.get(\"baseUrl\") + \"/users/\" + user.id + \"/events?from=0\",\r",
 													"            method : \"GET\",\r",
 													"            header: { \"Content-Type\": \"application/json\" }\r",
 													"        }, (error, response) => {pm.collectionVariables.set('source', response.json())});\r",
@@ -6711,7 +6603,7 @@
 													"    let user;\r",
 													"    try {\r",
 													"        user = rnd.getUser();\r",
-													"        user.email = rnd.getWord(1) + '@a.ru';\r",
+													"        user.email = rnd.getWord(15) + '@a.ru';\r",
 													"    } catch(err) {\r",
 													"        console.error(\"Ошибка при подготовке тестовых данных.\", err);\r",
 													"    }\r",
@@ -7369,7 +7261,7 @@
 													"            await api.addUser(rnd.getUser());\r",
 													"        }\r",
 													"        await pm.sendRequest({\r",
-													"            url : \"http://localhost:8080/admin/users?from=0\",\r",
+													"            url : pm.variables.get(\"baseUrl\") + \"/admin/users?from=0\",\r",
 													"            method : \"GET\",\r",
 													"            header: { \"Content-Type\": \"application/json\" }\r",
 													"        }, (error, response) => {pm.collectionVariables.set('source', response.json())});\r",
@@ -8268,7 +8160,7 @@
 													"            await api.addCategory(rnd.getCategory());\r",
 													"        }\r",
 													"        await pm.sendRequest({\r",
-													"            url : \"http://localhost:8080/categories?from=0\",\r",
+													"            url : pm.variables.get(\"baseUrl\") + \"/categories?from=0\",\r",
 													"            method : \"GET\",\r",
 													"            header: { \"Content-Type\": \"application/json\" }\r",
 													"        }, (error, response) => {pm.collectionVariables.set('source', response.json())});\r",
@@ -8895,7 +8787,7 @@
 													"        compilation = rnd.getCompilation(event.id, event2.id);\r",
 													"        compilation2 = rnd.getCompilation(event.id, event2.id);\r",
 													"        await pm.sendRequest({\r",
-													"            url : \"http://localhost:8080/admin/compilations\",\r",
+													"            url : pm.variables.get(\"baseUrl\") + \"/admin/compilations\",\r",
 													"            method : \"POST\",\r",
 													"            header: { \"Content-Type\": \"application/json\" },\r",
 													"            body: JSON.stringify({\r",
@@ -9604,7 +9496,7 @@
 													"            await api.addCompilation(rnd.getCompilation());\r",
 													"        }\r",
 													"        await pm.sendRequest({\r",
-													"            url : \"http://localhost:8080/compilations?from=0\",\r",
+													"            url : pm.variables.get(\"baseUrl\") + \"/compilations?from=0\",\r",
 													"            method : \"GET\",\r",
 													"            header: { \"Content-Type\": \"application/json\" }\r",
 													"        }, (error, response) => {pm.collectionVariables.set('source', response.json())});\r",
@@ -11923,7 +11815,7 @@
 									"});\r",
 									"let body\r",
 									"const req = {\r",
-									"                url: \"http://localhost:8080/admin/users?ids=\" + pm.collectionVariables.get(\"uid\"),\r",
+									"                url: pm.variables.get(\"baseUrl\") + \"/admin/users?ids=\" + pm.collectionVariables.get(\"uid\"),\r",
 									"                method: \"GET\",\r",
 									"                body: body == null ? \"\" : JSON.stringify(body),\r",
 									"                header: { \"Content-Type\": \"application/json\" },\r",
@@ -12317,7 +12209,7 @@
 									"const source = pm.collectionVariables.get('response');\r",
 									"const target = pm.response.json()[0];\r",
 									"\r",
-									"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, views, confirmedRequests, description, participantLimit, state, createdOn, publishedOn, location, requestModeration\", function () {\r",
+									"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, rating, confirmedRequests, description, participantLimit, state, createdOn, publishedOn, location, requestModeration\", function () {\r",
 									"pm.expect(target).to.have.property('id');\r",
 									"pm.expect(target).to.have.property('title');\r",
 									"pm.expect(target).to.have.property('annotation');\r",
@@ -12325,7 +12217,7 @@
 									"pm.expect(target).to.have.property('paid');\r",
 									"pm.expect(target).to.have.property('eventDate');\r",
 									"pm.expect(target).to.have.property('initiator');\r",
-									"pm.expect(target).to.have.property('views');\r",
+									"pm.expect(target).to.have.property('rating').that.is.a('number');\r",
 									"pm.expect(target).to.have.property('confirmedRequests');\r",
 									"pm.expect(target).to.have.property('description');\r",
 									"pm.expect(target).to.have.property('participantLimit');\r",
@@ -12569,7 +12461,7 @@
 									"const source = pm.collectionVariables.get('response');\r",
 									"const target = pm.response.json()[0];\r",
 									"\r",
-									"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, views, confirmedRequests\", function () {\r",
+									"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, rating, confirmedRequests\", function () {\r",
 									"pm.expect(target).to.have.property('id');\r",
 									"pm.expect(target).to.have.property('title');\r",
 									"pm.expect(target).to.have.property('annotation');\r",
@@ -12577,7 +12469,7 @@
 									"pm.expect(target).to.have.property('paid');\r",
 									"pm.expect(target).to.have.property('eventDate');\r",
 									"pm.expect(target).to.have.property('initiator');\r",
-									"pm.expect(target).to.have.property('views');\r",
+									"pm.expect(target).to.have.property('rating').that.is.a('number');\r",
 									"pm.expect(target).to.have.property('confirmedRequests');\r",
 									"});\r",
 									"\r",
@@ -12673,7 +12565,7 @@
 									"    const rnd = new RandomUtils();\r",
 									"\r",
 									"    try {\r",
-									"        const user = await api.addUser(rnd.getUser());\r",
+									"        const user = await api.addUser(rnd.getUser());\r\n        pm.collectionVariables.set(\"viewerId\", user.id);",
 									"        const category = await api.addCategory(rnd.getCategory());\r",
 									"        let event = await api.addEvent(user.id, rnd.getEvent(category.id));\r",
 									"        event = await api.publishEvent(event.id);\r",
@@ -12716,7 +12608,7 @@
 									"const source = pm.collectionVariables.get('response');\r",
 									"const target = pm.response.json();\r",
 									"\r",
-									"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, views, confirmedRequests, description, participantLimit, state, createdOn, publishedOn, location, requestModeration\", function () {\r",
+									"pm.test(\"Событие должно содержать поля: id, title, annotation, category, paid, eventDate, initiator, rating, confirmedRequests, description, participantLimit, state, createdOn, publishedOn, location, requestModeration\", function () {\r",
 									"pm.expect(target).to.have.property('id');\r",
 									"pm.expect(target).to.have.property('title');\r",
 									"pm.expect(target).to.have.property('annotation');\r",
@@ -12724,7 +12616,7 @@
 									"pm.expect(target).to.have.property('paid');\r",
 									"pm.expect(target).to.have.property('eventDate');\r",
 									"pm.expect(target).to.have.property('initiator');\r",
-									"pm.expect(target).to.have.property('views');\r",
+									"pm.expect(target).to.have.property('rating').that.is.a('number');\r",
 									"pm.expect(target).to.have.property('confirmedRequests');\r",
 									"pm.expect(target).to.have.property('description');\r",
 									"pm.expect(target).to.have.property('participantLimit');\r",
@@ -12755,6 +12647,11 @@
 							{
 								"key": "Accept",
 								"value": "application/json"
+							},
+							{
+								"key": "X-EWM-USER-ID",
+								"value": "{{viewerId}}",
+								"type": "text"
 							}
 						],
 						"url": {
@@ -14135,7 +14032,7 @@
 									"\r",
 									"let body\r",
 									"const req = {\r",
-									"                url: \"http://localhost:8080/compilations?from=0&size=1000\" + pm.collectionVariables.get(\"uid\"),\r",
+									"                url: pm.variables.get(\"baseUrl\") + \"/compilations?from=0&size=1000\" + pm.collectionVariables.get(\"uid\"),\r",
 									"                method: \"GET\",\r",
 									"                body: body == null ? \"\" : JSON.stringify(body),\r",
 									"                header: { \"Content-Type\": \"application/json\" },\r",
@@ -14344,7 +14241,7 @@
 				"type": "text/javascript",
 				"exec": [
 					"API = class {",
-					"    constructor(postman, verbose = false, baseUrl = \"http://localhost:8080\") {",
+					"    constructor(postman, verbose = false, baseUrl = postman.variables.get(\"baseUrl\")) {",
 					"        this.baseUrl = baseUrl;",
 					"        this.pm = postman;",
 					"        this._verbose = verbose;",
@@ -14388,10 +14285,6 @@
 					"",
 					"    async findCompilation(compId, verbose=null) {",
 					"        return this.get('/compilations/' + compId, null, \"Ошибка при поиске подборки по id\", verbose);",
-					"    }",
-					"",
-					"    async findEvent(eventId, verbose=null) {",
-					"        return this.get('/events/' + eventId, null, \"Ошибка при поиске события по id\", verbose);",
 					"    }",
 					"",
 					"    async findUser(userId, verbose=null) {",

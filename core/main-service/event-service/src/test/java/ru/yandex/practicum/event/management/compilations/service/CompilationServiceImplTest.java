@@ -20,11 +20,10 @@ import ru.yandex.practicum.event.management.compilations.dto.NewCompilationDto;
 import ru.yandex.practicum.event.management.compilations.dto.UpdateCompilationRequest;
 import ru.yandex.practicum.event.management.compilations.mapper.CompilationMapper;
 import ru.yandex.practicum.event.management.compilations.repository.CompilationRepository;
+import ru.yandex.practicum.event.management.events.service.EventInitiators;
+import ru.yandex.practicum.event.management.events.service.EventRatings;
 
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Optional;
-import java.util.Set;
+import java.util.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -42,6 +41,12 @@ class CompilationServiceImplTest {
 
     @Mock
     private CompilationMapper compilationMapper;
+
+    @Mock
+    private EventRatings eventRatings;
+
+    @Mock
+    private EventInitiators eventInitiators;
 
     @InjectMocks
     private CompilationServiceImpl compilationService;
@@ -82,7 +87,7 @@ class CompilationServiceImplTest {
         when(compilationRepository.saveAndFlush(compilation))
                 .thenReturn(compilation);
 
-        when(compilationMapper.toDto(compilation))
+        when(compilationMapper.toDto(compilation, Map.of(), Map.of()))
                 .thenReturn(compilationDto);
 
         CompilationDto result =
@@ -140,7 +145,7 @@ class CompilationServiceImplTest {
                 "Новая подборка"
         );
 
-        when(compilationMapper.toDto(compilation))
+        when(compilationMapper.toDto(compilation, Map.of(), Map.of()))
                 .thenReturn(updatedDto);
 
         CompilationDto result =
@@ -171,7 +176,7 @@ class CompilationServiceImplTest {
         when(compilationRepository.save(compilation))
                 .thenReturn(compilation);
 
-        when(compilationMapper.toDto(compilation))
+        when(compilationMapper.toDto(compilation, Map.of(), Map.of()))
                 .thenReturn(compilationDto);
 
         compilationService.updateCompilation(1L, request);
@@ -202,7 +207,7 @@ class CompilationServiceImplTest {
         when(compilationRepository.save(compilation))
                 .thenReturn(compilation);
 
-        when(compilationMapper.toDto(compilation))
+        when(compilationMapper.toDto(compilation, Map.of(), Map.of()))
                 .thenReturn(compilationDto);
 
         compilationService.updateCompilation(1L, request);
@@ -298,7 +303,7 @@ class CompilationServiceImplTest {
         when(compilationRepository.findAllByIdsWithEvents(ids))
                 .thenReturn(List.of(compilation));
 
-        when(compilationMapper.toDto(compilation))
+        when(compilationMapper.toDto(compilation, Map.of(), Map.of()))
                 .thenReturn(compilationDto);
 
         List<CompilationDto> result = compilationService.getCompilations(
@@ -311,7 +316,7 @@ class CompilationServiceImplTest {
 
         verify(compilationRepository).findAllByIdsWithEvents(ids);
 
-        verify(compilationMapper).toDto(compilation);
+        verify(compilationMapper).toDto(compilation, Map.of(), Map.of());
     }
 
     @Test
@@ -328,7 +333,7 @@ class CompilationServiceImplTest {
         when(compilationRepository.findAllByIdsWithEvents(ids))
                 .thenReturn(List.of(compilation));
 
-        when(compilationMapper.toDto(compilation))
+        when(compilationMapper.toDto(compilation, Map.of(), Map.of()))
                 .thenReturn(compilationDto);
 
         List<CompilationDto> result =
@@ -343,7 +348,7 @@ class CompilationServiceImplTest {
 
         verify(compilationRepository).findAllByIdsWithEvents(ids);
 
-        verify(compilationMapper).toDto(compilation);
+        verify(compilationMapper).toDto(compilation, Map.of(), Map.of());
     }
 
     @Test
@@ -351,7 +356,7 @@ class CompilationServiceImplTest {
         when(compilationRepository.findById(1L))
                 .thenReturn(Optional.of(compilation));
 
-        when(compilationMapper.toDto(compilation))
+        when(compilationMapper.toDto(compilation, Map.of(), Map.of()))
                 .thenReturn(compilationDto);
 
         CompilationDto result =
